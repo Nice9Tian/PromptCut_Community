@@ -41,6 +41,12 @@ import { useUploadRejectedNotice } from "../editor/left/uploadRejectedNotice";
 import { tr as trText } from "../i18n/index.ts";
 import { OVERLAY_QUOTE_KIND } from "./agentView";
 import { shownName, shownNameOf } from "../i18n/names.ts";
+import { connectMcpExecutor } from "../ai/mcpExecutor";
+import { editorApi } from "../mcp/api";
+import { startUserEditing } from "../editor/userEditing";
+import { embedHideHeader, emitQuoteClip, isEmbedMode, isHostChrome } from "../editor/embedMode";
+
+const ONLINE_BUILD = typeof import.meta.env !== "undefined" && import.meta.env.VITE_PC_ONLINE === "1";
 
 // Hook for probes and tests to read and write the store (the desktop timeline module installs the same one; the mobile app does not mount the timeline module, so it installs it here)
 (window as unknown as { __pcStore?: unknown }).__pcStore = { getState, actions };
@@ -101,7 +107,32 @@ export function MobileEditor() {
   const cutName = useMemo(() => listCuts(project).find((c) => c.active)?.name ?? trText("Cut"), [project]);
 
   /* ---------- Editor infrastructure: same as Editor.tsx (no demo cards: the mobile app does not put in fake data) ---------- */
+  const embedMode = isEmbedMode();
+  const hostChrome = embedMode && (isHostChrome() || embedHideHeader());
   useEffect(() => { void startSync().then(() => resumeShared()); }, []);
+  // In embed mode, mount the MCP tool executor in MobileEditor (on desktop it lives inside RightPanel)
+  // so external host agents (e.g. OpenCode) remain connected (`editorConnected: true`) on mobile.
+  useEffect(() => {
+    if (!embedMode || ONLINE_BUILD) return;
+    const cleanup = connectMcpExecutor(() => editorApi);
+    const stopEditing = startUserEditing();
+    return () => { stopEditing(); cleanup(); };
+  }, [embedMode]);
+  // Bridge host-shell commands (`promptcut:command` -> `pc-titlebar-command`) into MobileEditor actions & sheets.
+  useEffect(() => {
+    if (!embedMode) return;
+    const onCommand = (event: Event) => {
+      const cmd = (event as CustomEvent<string>).detail;
+      switch (cmd) {
+        case "export-video": setSheet({ kind: "export" }); break;
+        case "undo": if (!ro.locked) actions.undo(); break;
+        case "redo": if (!ro.locked) actions.redo(); break;
+        case "open-projects": setSheet({ kind: "clips" }); break;
+      }
+    };
+    window.addEventListener("pc-titlebar-command", onCommand);
+    return () => window.removeEventListener("pc-titlebar-command", onCommand);
+  }, [embedMode, ro.locked]);
   // On reconnect, found that the project was changed while offline: open the conflict merge panel (same as the desktop offline dialog)
   useEffect(() => { if (offlineOpen) setSheet({ kind: "conflict" }); }, [offlineOpen]);
 
@@ -195,18 +226,24 @@ export function MobileEditor() {
   });
 
   /* ---------- Quote: switch to the Agent and bring this item into the input box ---------- */
-  const refClip = (c: TrackClip) => {
-    setQuote({ clipId: c.id, cardId: c.cardId || undefined, label: clipName(project, c, cardName) });
+  const sendQuote = (q: { clipId: string; cardId?: string; label: string; kind?: string }) => {
+    if (embedMode) {
+      emitQuoteClip(q);
+      toast(trText("Quoted: {0}", q.label));
+      return;
+    }
+    setQuote(q);
     goPage("agent");
+  };
+  const refClip = (c: TrackClip) => {
+    sendQuote({ clipId: c.id, cardId: c.cardId || undefined, label: clipName(project, c, cardName) });
   };
   /** A single overlay card: the quote block is one level finer than the whole clip (`@overlay-card name(clip id#kind:definition id)`, see editor/quoteBus.ts) */
   const refOverlay = (c: TrackClip, item: OverlayItem) => {
-    setQuote({ clipId: overlayQuoteId(c, item), label: item.name, kind: OVERLAY_QUOTE_KIND });
-    goPage("agent");
+    sendQuote({ clipId: overlayQuoteId(c, item), label: item.name, kind: OVERLAY_QUOTE_KIND });
   };
   const refTransition = (x: Transition) => {
-    setQuote({ clipId: x.id, label: trText("Transition {0}", TRANSITION_NAME[x.kind]) });
-    goPage("agent");
+    sendQuote({ clipId: x.id, label: trText("Transition {0}", TRANSITION_NAME[x.kind]) });
   };
   useEffect(() => {
     if (page !== "agent" || !quote) return;
@@ -343,7 +380,7 @@ export function MobileEditor() {
           <h1 data-pcm="edit-title">{timelineTitle}</h1>
           <button type="button" className="icon-btn ok" data-pcm="tl-done" title={trText("Done")} aria-label={trText("Done")} onClick={() => goPage("preview")}><Icon name="ok" /></button>
         </div>
-      ) : (
+      ) : !hostChrome ? (
         <div className="topbar" data-pcm="topbar">
           {page === "agent"
             ? <button type="button" className="icon-btn" data-pcm="top-back" title={trText("Back to thumbnail preview")} aria-label={trText("Back")} onClick={() => goPage("preview")}><Icon name="back" /></button>
@@ -351,7 +388,7 @@ export function MobileEditor() {
           <h1 data-pcm="project-name">{project.name}</h1>
           <button type="button" className="btn primary" style={{ height: 30, padding: "0 12px" }} data-pcm="top-export" onClick={() => setSheet({ kind: "export" })}>{trText("Export")}</button>
         </div>
-      )}
+      ) : null}
 
       {/* Read-only project (guest): hover text is not visible on a phone, so a grayed-out button needs one sentence explaining why (playback, preview, export, reading the Agent chat work as usual) */}
       {ro.locked && <div className="robar" data-pcm="ro-bar">{ro.why}</div>}
@@ -418,6 +455,12 @@ export function MobileEditor() {
             onAddMedia={() => { if (!ro.locked) setSheet({ kind: "assets", tab: "video" }); }}
             onAddTransition={(a, b) => { if (!ro.locked) setSheet({ kind: "cards", tab: "transition", transition: { a, b } }); }}
             locked={ro.locked}
+            headerAction={hostChrome ? (
+              <div className="pcm-mode-switch" role="tablist" data-pcm="embed-mode-switch">
+                <button type="button" role="tab" aria-selected={true} className="on" data-pcm="pg-preview" onClick={() => goPage("preview")}>{trText("Thumbnail")}</button>
+                <button type="button" role="tab" aria-selected={false} data-pcm="pg-timeline" onClick={() => goPage("timeline")}>{trText("Timeline")}</button>
+              </div>
+            ) : undefined}
           />
           <SubNav items={previewItems} pcm="subnav-preview" />
         </div>
@@ -445,15 +488,21 @@ export function MobileEditor() {
         </>
       )}
 
-      <div className="pane-agent" data-pcm="pane-agent" style={page === "agent" ? undefined : { display: "none" }}>
-        <AgentPage active={page === "agent"} />
-      </div>
+      {!embedMode && (
+        <div className="pane-agent" data-pcm="pane-agent" style={page === "agent" ? undefined : { display: "none" }}>
+          <AgentPage active={page === "agent"} />
+        </div>
+      )}
 
-      <div className="pager" data-pcm="pager">
-        <button type="button" className={page === "preview" ? "on" : undefined} data-pcm="pg-preview" onClick={() => goPage("preview")}><span className="ico"><Icon name="pgPreview" /></span><span className="lbl">{trText("Thumbnail preview")}</span></button>
-        <button type="button" className={page === "timeline" ? "on" : undefined} data-pcm="pg-timeline" onClick={() => goPage("timeline")}><span className="ico"><Icon name="pgTimeline" /></span><span className="lbl">{trText("Timeline")}</span></button>
-        <button type="button" className={page === "agent" ? "on" : undefined} data-pcm="pg-agent" onClick={() => goPage("agent")}><span className="ico"><span className="disc"><Icon name="sparkle" /></span></span><span className="lbl">Agent</span></button>
-      </div>
+      {!hostChrome && (
+        <div className="pager" data-pcm="pager">
+          <button type="button" className={page === "preview" ? "on" : undefined} data-pcm="pg-preview" onClick={() => goPage("preview")}><span className="ico"><Icon name="pgPreview" /></span><span className="lbl">{trText("Thumbnail preview")}</span></button>
+          <button type="button" className={page === "timeline" ? "on" : undefined} data-pcm="pg-timeline" onClick={() => goPage("timeline")}><span className="ico"><Icon name="pgTimeline" /></span><span className="lbl">{trText("Timeline")}</span></button>
+          {!embedMode && (
+            <button type="button" className={page === "agent" ? "on" : undefined} data-pcm="pg-agent" onClick={() => goPage("agent")}><span className="ico"><span className="disc"><Icon name="sparkle" /></span></span><span className="lbl">Agent</span></button>
+          )}
+        </div>
+      )}
 
       {sheet?.kind === "assets" && <AssetsSheet tab={sheet.tab} onTab={(tab) => setSheet({ kind: "assets", tab })} onClose={() => setSheet(null)}
         onSwitchCut={(id) => { actions.switchCut(id); toast(trText("Switched to another cut")); }}

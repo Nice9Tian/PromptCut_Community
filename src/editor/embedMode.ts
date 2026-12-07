@@ -170,6 +170,12 @@ export function reportUpperRowHeight(height: number): void {
   postToParent({ type: "promptcut:layout", upperHeight: rounded });
 }
 
+/** Notify the embedding host shell when the user quotes a clip/overlay/transition in mobile embed mode. */
+export function emitQuoteClip(detail: { clipId: string; label: string; cardId?: string; kind?: string }): void {
+  if (!isEmbedMode()) return;
+  postToParent({ type: "promptcut:quoteClip", ...detail });
+}
+
 function sectionDescriptors(): { id: SectionId; label: string }[] {
   const labels: Record<SectionId, string> = {
     library: tr("Media library"),
