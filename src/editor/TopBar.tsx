@@ -150,7 +150,7 @@ const LOCAL_WRITE_PROBES = [
   agentToolProbe,
 ];
 
-export function TopBar() {
+export function TopBar({ hidden = false }: { hidden?: boolean } = {}) {
   const barRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -486,11 +486,18 @@ export function TopBar() {
     if (ONLINE_BUILD) setExportState(null);
     const suggested = `${name}.mp4`;
     let target: FileSystemFileHandle | null = null;
-    try {
-      target = await pickSaveTarget(suggested, tr("MP4 video"), { "video/mp4": [".mp4"] });
-    } catch (e) {
-      if ((e as Error)?.name === "AbortError") return; // The user cancelled, not an error
-      throw e;
+    const hasActivation = typeof navigator === "undefined" || !("userActivation" in navigator) || navigator.userActivation.isActive;
+    if (hasActivation) {
+      try {
+        target = await pickSaveTarget(suggested, tr("MP4 video"), { "video/mp4": [".mp4"] });
+      } catch (e) {
+        const name = (e as Error)?.name;
+        if (name === "AbortError") return; // The user cancelled, not an error
+        // When triggered via postMessage from an embedding host shell, the iframe has no direct
+        // user activation for showSaveFilePicker; fall back to the default output folder.
+        if (name === "SecurityError" || name === "NotAllowedError") target = null;
+        else throw e;
+      }
     }
 
     setExportState({
@@ -667,6 +674,12 @@ export function TopBar() {
         case "redo": if (!ro.locked) actions.redo(); break;
         case "open-skin": setSkinOpen(true); break;
         case "open-voice": if (!ONLINE_BUILD) openVoiceSettings(); break;
+        case "open-projects":
+          if (!hidden && projBtnRef.current) setProjRect(projBtnRef.current.getBoundingClientRect());
+          else setProjRect(null);
+          setProjOpen((prev) => !prev);
+          break;
+        case "open-project-settings": setSettingsOpen(true); break;
         case "shortcuts": alert(SHORTCUTS_TEXT); break;
         case "about": alert(ABOUT_TEXT); break;
       }
@@ -685,7 +698,8 @@ export function TopBar() {
   };
 
   return (
-    <div ref={barRef} className="pc-bar pc-bar--main">
+    <>
+      <div ref={barRef} className="pc-bar pc-bar--main" style={hidden ? { display: "none" } : undefined}>
       <ReadOnlyMarker />
       <Logo size={22} />
       {renaming ? (
@@ -859,10 +873,17 @@ export function TopBar() {
           ref={projMenuRef}
           className="pc-proj-menu"
           role="menu"
-          style={{
-            top: (projRect?.bottom ?? 36) + 6,
-            left: Math.max(8, Math.min(projRect?.left ?? 0, window.innerWidth - 248)),
-          }}
+          style={
+            projRect
+              ? {
+                  top: projRect.bottom + 6,
+                  left: Math.max(8, Math.min(projRect.left, window.innerWidth - 248)),
+                }
+              : {
+                  top: 8,
+                  right: 12,
+                }
+          }
         >
           <button type="button" role="menuitem" className="pc-proj-item" disabled={ONLINE_BUILD} title={ONLINE_BUILD ? ONLINE_OFF(tr("New project")) : undefined} onClick={() => { setProjOpen(false); createProject(); }}>
             <IconNew />
@@ -992,6 +1013,7 @@ export function TopBar() {
         />
       </div>
 
+      </div>
       <input
         ref={projectInput}
         type="file"
@@ -1026,6 +1048,6 @@ export function TopBar() {
         }}
         onPick={(picked) => { void run(() => exportProject(picked))(); }}
       />
-    </div>
+    </>
   );
 }

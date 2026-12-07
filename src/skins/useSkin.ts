@@ -48,6 +48,10 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+export function subscribeSkin(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 function getSnapshot() {
   return currentSkin;
 }
