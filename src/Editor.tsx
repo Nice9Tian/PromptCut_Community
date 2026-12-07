@@ -5,6 +5,7 @@ import { Preview } from "./editor/Preview";
 import { ProbeGate } from "./editor/ProbeGate";
 import { LeftPanel } from "./editor/left";
 import { RightPanel } from "./editor/right";
+import { isEmbedMode } from "./editor/embedMode";
 import { TimelineView } from "./editor/timeline";
 import { ResizeHandle } from "./editor/ResizeHandle";
 import { actions, getState } from "./store/project";
@@ -88,6 +89,7 @@ export default function Editor() {
    * UI that reads the registry update too. Re-render only, never re-run any effect.
    */
   useSyncExternalStore(onCardsUpdated, cardsVersion, cardsVersion);
+  const hideAi = isEmbedMode();
   const leftCollapsed = useRailCollapsed("left");
   const rightCollapsed = useRailCollapsed("right");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -100,7 +102,7 @@ export default function Editor() {
 
   // Widths are recorded per side, not per item: the left side uses drawerW, the right side uses panelW, whether that side currently holds a section or an Agent
   const leftCol = RAIL_W + (leftCollapsed ? 0 : drawerW.value);
-  const rightCol = RAIL_W + (rightCollapsed ? 0 : panelW.value);
+  const rightCol = hideAi ? 0 : RAIL_W + (rightCollapsed ? 0 : panelW.value);
 
   // Shrink the panels when the available width gets smaller (window narrowed, or the last saved width
   // no longer fits), to keep MIN_PREVIEW_W for the preview.
@@ -113,8 +115,9 @@ export default function Editor() {
     if (!el) return;
     const clamp = () => {
       const leftOpen = !leftCollapsed;
-      const rightOpen = !rightCollapsed;
-      const room = el.clientWidth - MIN_PREVIEW_W - 2 * (HANDLE_W + RAIL_W);
+      const rightOpen = !hideAi && !rightCollapsed;
+      const chromeSides = hideAi ? 1 : 2;
+      const room = el.clientWidth - MIN_PREVIEW_W - chromeSides * (HANDLE_W + RAIL_W);
       const total = (leftOpen ? drawerW.value : 0) + (rightOpen ? panelW.value : 0);
       if (room <= 0 || total <= room) return;
       const scale = room / total;
@@ -214,7 +217,10 @@ export default function Editor() {
           className="flex-1 min-h-0 grid pc-editor-grid"
           style={
             {
-              gridTemplateColumns: [`${leftCol}px`, `${HANDLE_W}px`, "minmax(0, 1fr)", `${HANDLE_W}px`, `${rightCol}px`].join(" "),
+              gridTemplateColumns: (hideAi
+                ? [`${leftCol}px`, `${HANDLE_W}px`, "minmax(0, 1fr)"]
+                : [`${leftCol}px`, `${HANDLE_W}px`, "minmax(0, 1fr)", `${HANDLE_W}px`, `${rightCol}px`]
+              ).join(" "),
               // The drawer / AI panel cards are fixed to these two widths (left.css / chat.css): during the
               // collapse / expand transition the column width changes while the card width does not,
               // so the column clips part of the card instead of squeezing it narrower frame by frame: neither the
@@ -234,7 +240,7 @@ export default function Editor() {
             axis="x"
             value={drawerW.value}
             min={MIN_DRAWER_W}
-            max={() => room() - RAIL_W - (rightCol + HANDLE_W) - MIN_PREVIEW_W - HANDLE_W}
+            max={() => room() - RAIL_W - (hideAi ? 0 : rightCol + HANDLE_W) - MIN_PREVIEW_W - HANDLE_W}
             onChange={drawerW.set}
             onCommit={drawerW.commit}
             onReset={drawerW.reset}
@@ -259,24 +265,30 @@ export default function Editor() {
             handle − entire left column (leftCol, including left rail) − the left handle.
             This handle only modifies panelW; right rail width RAIL_W does not change with it.
           */}
-          <ResizeHandle
-            axis="x"
-            value={panelW.value}
-            min={MIN_PANEL_W}
-            max={() => room() - RAIL_W - (leftCol + HANDLE_W) - MIN_PREVIEW_W - HANDLE_W}
-            invert
-            onChange={panelW.set}
-            onCommit={panelW.commit}
-            onReset={panelW.reset}
-            title={tr("Drag to resize the right rail, double-click to reset")}
-            disabled={rightCollapsed}
-          />
-          <motion.aside
-            initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.28, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-            className="min-h-0 overflow-hidden bg-transparent"
-          >
-            <RightPanel />
-          </motion.aside>
+          {hideAi ? (
+            <RightPanel hideUi />
+          ) : (
+            <>
+              <ResizeHandle
+                axis="x"
+                value={panelW.value}
+                min={MIN_PANEL_W}
+                max={() => room() - RAIL_W - (leftCol + HANDLE_W) - MIN_PREVIEW_W - HANDLE_W}
+                invert
+                onChange={panelW.set}
+                onCommit={panelW.commit}
+                onReset={panelW.reset}
+                title={tr("Drag to resize the right rail, double-click to reset")}
+                disabled={rightCollapsed}
+              />
+              <motion.aside
+                initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.28, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+                className="min-h-0 overflow-hidden bg-transparent"
+              >
+                <RightPanel />
+              </motion.aside>
+            </>
+          )}
         </div>
         {
           /*
@@ -290,7 +302,7 @@ export default function Editor() {
            */
           <div
             className="pc-editor-bottom shrink-0 flex flex-col relative"
-            style={{ marginLeft: RAIL_W + (leftCollapsed ? HANDLE_W : 0), marginRight: RAIL_W + (rightCollapsed ? HANDLE_W : 0) }}
+            style={{ marginLeft: RAIL_W + (leftCollapsed ? HANDLE_W : 0), marginRight: hideAi ? 0 : RAIL_W + (rightCollapsed ? HANDLE_W : 0) }}
           >
             {/*
               The section of the rails on both sides next to the timeline (cut group and items arranged behind
@@ -301,9 +313,11 @@ export default function Editor() {
             <div className="pc-rail-tail-slot is-left" style={{ top: HANDLE_W, right: `calc(100% + ${leftCollapsed ? HANDLE_W : 0}px)`, width: RAIL_W }}>
               <RailBar side="left" part="tail" />
             </div>
-            <div className="pc-rail-tail-slot is-right" style={{ top: HANDLE_W, left: `calc(100% + ${rightCollapsed ? HANDLE_W : 0}px)`, width: RAIL_W }}>
-              <RailBar side="right" part="tail" />
-            </div>
+            {!hideAi && (
+              <div className="pc-rail-tail-slot is-right" style={{ top: HANDLE_W, left: `calc(100% + ${rightCollapsed ? HANDLE_W : 0}px)`, width: RAIL_W }}>
+                <RailBar side="right" part="tail" />
+              </div>
+            )}
             <ResizeHandle
               axis="y"
               value={footer.value}

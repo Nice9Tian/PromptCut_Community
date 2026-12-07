@@ -28,6 +28,7 @@ import { ONLINE } from "../online/mode";
 import { singleStageTier, tierStart } from "../online/onlineTier";
 import { onlineStageState, stageLayout } from "../online/stageOrigins";
 import { STAGE_ENTRY_FILE } from "../online/isolation/stageGuard";
+import { isEmbedMode } from "./embedMode";
 import { tr } from "../i18n/index.ts";
 
 /** Stage instance name. **Only an instance name, unrelated to the role** (E1): which one is `front` is decided by `setRole` */
@@ -74,6 +75,9 @@ export function stagePorts(): number[] {
 export function stageOrigins(): Record<StageId, string> | null {
   // Online browser mode (C10 contract, section 2): the stage origin comes from the runtime config (`/editor/runtime-config.json`), not the stage port table
   if (ONLINE) return onlineStageState().origins;
+  // In embed mode (proxied inside a parent workspace shell), stay same-origin so the stage iframe
+  // routes through the same proxy without needing extra local stage ports exposed to the browser.
+  if (isEmbedMode()) return null;
   const ports = stagePorts();
   if (ports.length < STAGE_IDS.length) return null;
   const out = {} as Record<StageId, string>;
@@ -122,7 +126,9 @@ export function interimStage(): boolean {
  * not recognized on online pages (no prerender process supplies full frames).
  */
 export function singleLiveStage(): boolean {
-  return ONLINE;
+  // In embed mode (same-origin single stage via parent proxy), render the live stage directly so
+  // the preview is immediately visible without requiring separate cross-origin stage ports.
+  return ONLINE || (isEmbedMode() && previewMode() !== "legacy");
 }
 
 /** The visible stage renders the live variant (dual stage, or the single stage of an online page): the playhead follows the stage's `frame`, and snapshots / suppression are delivered via RPC */

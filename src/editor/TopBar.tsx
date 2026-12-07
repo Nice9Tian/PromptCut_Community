@@ -31,6 +31,7 @@ import {
 } from "../ui/icons";
 import { openVoiceSettings } from "../ai/voiceSettingsStore";
 import { ModeSwitch } from "./ModeSwitch";
+import { isEmbedMode } from "./embedMode";
 import { LanOpenDialog } from "./LanOpenDialog";
 import { AgentBrowserTab } from "./AgentBrowserTab";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
@@ -745,7 +746,7 @@ export function TopBar() {
 
         Skin still lives only inside "...".
       */}
-      {tier !== "narrow" && (
+      {tier !== "narrow" && !isEmbedMode() && (
         <div className="pc-bar-group">
           <ModeSwitch onOpenSkill={() => setSkillOpen(true)} onEnterVibe={goVibe} />
         </div>
@@ -843,7 +844,7 @@ export function TopBar() {
           )}
           {/* The mode switch is only folded in at the narrow tier; at the wide tier it stays on the bar;
    project settings already live in the "Project" menu */}
-          {tier === "narrow" && (
+          {tier === "narrow" && !isEmbedMode() && (
             <div className="pc-more-menu-row">
               <ModeSwitch onOpenSkill={() => { setMenuOpen(false); setSkillOpen(true); }} onEnterVibe={() => { setMenuOpen(false); goVibe(); }} />
             </div>
