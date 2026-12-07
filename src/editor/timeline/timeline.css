@@ -87,6 +87,34 @@
 .pc-tl-hbar-thumb[data-drag] {
   background: var(--pc-tl-sb-thumb-hover);
 }
+/* Embed mode: align timeline vertical & horizontal scrollbars to the same sleek 6px thin rounded scrollbar as the side panels */
+[data-pc-embed="1"] [data-pc="timeline"] .pc-tl-scroll::-webkit-scrollbar:vertical {
+  width: 8px;
+}
+[data-pc-embed="1"] [data-pc="timeline"] .pc-tl-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  border: none;
+}
+[data-pc-embed="1"] [data-pc="timeline"] .pc-tl-scroll::-webkit-scrollbar-thumb {
+  background: var(--ui-scroll-thumb, #3f3f46);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+[data-pc-embed="1"] [data-pc="timeline"] .pc-tl-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--ui-scroll-thumb-hover, #52525b);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+[data-pc-embed="1"] [data-pc="timeline"] .pc-tl-hbar {
+  height: 10px;
+  background: transparent;
+}
+[data-pc-embed="1"] [data-pc="timeline"] .pc-tl-hbar-track {
+  height: 6px;
+  margin: 0 2px;
+  background: transparent;
+}
 /* Middle section: press and drag to pan */
 .pc-tl-hbar-pan {
   flex: 1;
