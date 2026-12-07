@@ -79,7 +79,12 @@ export function getSkinMode(): "dark" | "light" {
   return getSkin(currentSkin).mode;
 }
 
-export function setSkinMode(mode: "dark" | "light", opts: { persist?: boolean } = {}) {
+export function setSkinMode(mode: "dark" | "light", opts: { persist?: boolean; family?: string } = {}) {
+  const familyId = opts.family ? `${opts.family}-${mode}` : "";
+  if (familyId && skins.some((s) => s.id === familyId)) {
+    setSkin(familyId, opts);
+    return;
+  }
   const cur = getSkin(currentSkin);
   if (cur.mode === mode) return;
   const sibling = currentSkin.replace(/-(dark|light)$/, `-${mode}`);

@@ -5,7 +5,7 @@ import { Preview } from "./editor/Preview";
 import { ProbeGate } from "./editor/ProbeGate";
 import { LeftPanel } from "./editor/left";
 import { RightPanel } from "./editor/right";
-import { embedHideHeader, embedHideRail, embedRailSide, isEmbedMode } from "./editor/embedMode";
+import { embedHideHeader, embedHideRail, embedRailSide, isEmbedMode, reportUpperRowHeight, useHostInsets } from "./editor/embedMode";
 import { TimelineView } from "./editor/timeline";
 import { ResizeHandle } from "./editor/ResizeHandle";
 import { actions, getState } from "./store/project";
@@ -93,11 +93,15 @@ export default function Editor() {
   const railOnRight = hideAi && embedRailSide() === "right";
   const hideRail = hideAi && embedHideRail();
   const hideHeader = hideAi && embedHideHeader();
+  const hostInsets = useHostInsets();
+  const insetLeft = hideAi ? hostInsets.left : 0;
+  const insetRight = hideAi ? hostInsets.right : 0;
   const leftCollapsed = useRailCollapsed("left");
   const rightCollapsed = useRailCollapsed("right");
   const gridRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
   /** Total width that can be divided in this row (falls back to the window width if unavailable) */
-  const room = () => gridRef.current?.clientWidth ?? window.innerWidth;
+  const room = () => Math.max(0, (gridRef.current?.clientWidth ?? window.innerWidth) - insetLeft - insetRight);
 
   const drawerW = usePanelSize("pc.left.drawerW", DEFAULT_DRAWER_W, MIN_DRAWER_W);
   const panelW = usePanelSize("pc.right.panelW", DEFAULT_PANEL_W, MIN_PANEL_W);
@@ -122,7 +126,7 @@ export default function Editor() {
       const leftOpen = !leftCollapsed;
       const rightOpen = !hideAi && !rightCollapsed;
       const chromeW = hideAi ? toolHandleW + toolRailW : 2 * (HANDLE_W + RAIL_W);
-      const room = el.clientWidth - MIN_PREVIEW_W - chromeW;
+      const room = el.clientWidth - insetLeft - insetRight - MIN_PREVIEW_W - chromeW;
       const total = (leftOpen ? drawerW.value : 0) + (rightOpen ? panelW.value : 0);
       if (room <= 0 || total <= room) return;
       const scale = room / total;
@@ -138,7 +142,29 @@ export default function Editor() {
       ro.disconnect();
       window.removeEventListener("resize", clamp);
     };
-  }, [drawerW.value, panelW.value, drawerW.set, panelW.set, leftCollapsed, rightCollapsed]);
+  }, [drawerW.value, panelW.value, drawerW.set, panelW.set, leftCollapsed, rightCollapsed, insetLeft, insetRight, hideAi, toolHandleW, toolRailW]);
+
+  // Report the live upper-row height (distance from top of viewport to top edge of the bottom timeline)
+  // to the embedding host shell so it can truncate its sidebars symmetrically above the full-width timeline.
+  useEffect(() => {
+    if (!hideAi) return;
+    const gridEl = gridRef.current;
+    const bottomEl = bottomRef.current;
+    if (!gridEl || !bottomEl) return;
+    const measure = () => {
+      const timelineTop = bottomEl.getBoundingClientRect().top + HANDLE_W;
+      if (timelineTop > 0) reportUpperRowHeight(timelineTop);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(gridEl);
+    ro.observe(bottomEl);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [hideAi, footer.value]);
 
   // When collapsing / expanding the side panels, attach data-pc-rail-anim to the grid for a short
   // while: column widths and drawer / panel cards go through a transition (shell.css, left.css,
@@ -281,6 +307,8 @@ export default function Editor() {
           style={
             {
               gridTemplateColumns: gridCols.join(" "),
+              ...(insetLeft > 0 ? { paddingLeft: `${insetLeft}px` } : {}),
+              ...(insetRight > 0 ? { paddingRight: `${insetRight}px` } : {}),
               // The drawer / AI panel cards are fixed to these two widths (left.css / chat.css): during the
               // collapse / expand transition the column width changes while the card width does not,
               // so the column clips part of the card instead of squeezing it narrower frame by frame: neither the
@@ -344,6 +372,7 @@ export default function Editor() {
            * is indented too.
            */
           <div
+            ref={bottomRef}
             className="pc-editor-bottom shrink-0 flex flex-col relative"
             style={{ marginLeft: bottomMarginLeft, marginRight: bottomMarginRight }}
           >
