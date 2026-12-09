@@ -3,7 +3,7 @@
  * a fixed current-frame marker in the center, and the cards scrolling underneath. Pressing and dragging left or right = scrolling = adjusting the current time (with a finger the browser does native horizontal swipe, with inertia; the mouse takes the manual path); tap a card to select it (tap again to deselect); select first, then long-press and drag = reorder;
  * tapping a transition ◇ does the same thing as tapping a card (selects in place); the "+" where there is no transition opens the transition category of the card library.
  */
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Project, TrackClip } from "../kernel/project";
 import { clipSpeed, isSpeedChanged, speedLabel } from "../kernel/clipTime.mjs";
 import { clipMakesNoSound } from "../editor/timeline/clipSilence";
@@ -31,6 +31,8 @@ export function ThumbStrip(props: {
   onAddTransition: (a: TrackClip, b: TrackClip) => void;
   /** Read-only project (guest): long-press drag to reorder is not wired up; tap to select, scrolling, and viewing all work as usual */
   locked?: boolean;
+  /** Optional control rendered on the right side of the `.mainhead` row (used in mobile embed mode for the view toggle) */
+  headerAction?: ReactNode;
 }) {
   const { project, clips, selected } = props;
   const sc = useRef<HTMLDivElement>(null);
@@ -177,7 +179,11 @@ export function ThumbStrip(props: {
   const total = Math.round(mainTotal(clips) * 10) / 10;
   return (
     <>
-      <div className="mainhead"><b>{trText("Thumbnail timeline")}</b><span data-pcm="main-sum">{clips.length ? trText("{0} clips · {1} total", clips.length, fmtDur(total)) : trText("Nothing here yet. Tap + to add media")}</span></div>
+      <div className="mainhead">
+        <b>{trText("Thumbnail timeline")}</b>
+        <span data-pcm="main-sum">{clips.length ? trText("{0} clips · {1} total", clips.length, fmtDur(total)) : trText("Nothing here yet. Tap + to add media")}</span>
+        {props.headerAction}
+      </div>
       <div className="mainstrip" data-pcm="main-strip">
         <div className="cf-line" title={trText("Current frame")} data-pcm="frame-line" />
         <div

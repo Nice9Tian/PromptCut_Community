@@ -2,6 +2,7 @@ import type { Plugin, ViteDevServer } from "vite";
 import type { AddressInfo } from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -110,7 +111,63 @@ export function prerenderPlugin(): Plugin {
         res.setHeader("Cache-Control", "no-store");
         const s = prerenderState();
         // `mode`: mode passed when spawning (`prerender-mode.mjs`), with just one extra key
-        res.end(JSON.stringify({ ok: true, url: s.url, ready: s.ready, error: s.error, mode }));
+        // `proxyUrl`: same-origin proxy path for embed / remote-proxy clients (avoid hardcoding
+        // `/api/prerender/proxy` in `src/render/prerender.ts`, which `cardSourceFiles.mjs` embeds raw)
+        res.end(JSON.stringify({ ok: true, url: s.url, proxyUrl: "/api/prerender/proxy", ready: s.ready, error: s.error, mode }));
+      });
+
+      // Same-origin reverse proxy to the local prerender process for embed / remote-proxy clients
+      // (where the browser cannot reach `127.0.0.1:<prerenderPort>` directly due to CORS or remote host).
+      server.middlewares.use("/api/prerender/proxy", (req, res) => {
+        const s = prerenderState();
+        if (!s.ready || !s.url) {
+          res.statusCode = 503;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(JSON.stringify({ ok: false, error: "Prerender process is not ready" }));
+          return;
+        }
+        let target: URL;
+        try {
+          target = new URL(s.url);
+        } catch {
+          res.statusCode = 502;
+          res.end();
+          return;
+        }
+        const upstreamPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url || ""}`;
+        const headers: Record<string, string | string[] | undefined> = { ...req.headers };
+        headers.host = target.host;
+        delete headers.origin;
+        delete headers.referer;
+        const proxyReq = http.request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            method: req.method,
+            path: upstreamPath,
+            headers,
+          },
+          (proxyRes) => {
+            if (!res.headersSent) {
+              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+            }
+            proxyRes.pipe(res);
+          },
+        );
+        proxyReq.on("error", (err) => {
+          if (!res.headersSent) {
+            res.statusCode = 502;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.end(JSON.stringify({ ok: false, error: `Prerender proxy error: ${err.message}` }));
+          } else {
+            res.destroy();
+          }
+        });
+        res.on("close", () => {
+          if (!res.writableEnded) proxyReq.destroy();
+        });
+        req.pipe(proxyReq);
       });
 
       /*

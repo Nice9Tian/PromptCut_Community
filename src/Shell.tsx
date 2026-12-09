@@ -5,6 +5,7 @@ import { StartPage } from "./StartPage";
 import { openDraft, setActiveDraftId } from "./editor/io/drafts";
 import { openProcPath } from "./editor/io/openPath";
 import { WindowTitleBar } from "./ui/WindowTitleBar";
+import { initEmbedBridge, isEmbedMode } from "./editor/embedMode";
 import { useSkin } from "./skins/useSkin";
 import { peekCapturedInvite } from "./online/invite";
 import { forgetSharedResume, hasSharedResume, resumeShared } from "./editor/sync/syncManager";
@@ -64,6 +65,8 @@ export function Shell(): JSX.Element {
   // Keep the shared --ui-* palette mounted on the start page as well as the editor.
   // The title bar is outside both routes, so its colors stay synchronized.
   useSkin();
+  useEffect(() => initEmbedBridge(), []);
+  const embedMode = isEmbedMode();
   const [inEditor, setInEditor] = useState(() => {
     // An online page opens on the start page; only the **dev server** in online mode (for probes)
     // recognizes `?editor`. In the online build (vite build --mode online) DEV is false, and this
@@ -179,7 +182,7 @@ export function Shell(): JSX.Element {
   }
   return (
     <div className="pc-app-shell">
-      <WindowTitleBar />
+      {!embedMode && <WindowTitleBar />}
       <div className="pc-app-content">
         {inEditor ? <Editor /> : <StartPage onEnterEditor={() => setInEditor(true)} />}
       </div>
