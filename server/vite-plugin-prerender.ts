@@ -111,7 +111,9 @@ export function prerenderPlugin(): Plugin {
         res.setHeader("Cache-Control", "no-store");
         const s = prerenderState();
         // `mode`: mode passed when spawning (`prerender-mode.mjs`), with just one extra key
-        res.end(JSON.stringify({ ok: true, url: s.url, ready: s.ready, error: s.error, mode }));
+        // `proxyUrl`: same-origin proxy path for embed / remote-proxy clients (avoid hardcoding
+        // `/api/prerender/proxy` in `src/render/prerender.ts`, which `cardSourceFiles.mjs` embeds raw)
+        res.end(JSON.stringify({ ok: true, url: s.url, proxyUrl: "/api/prerender/proxy", ready: s.ready, error: s.error, mode }));
       });
 
       // Same-origin reverse proxy to the local prerender process for embed / remote-proxy clients

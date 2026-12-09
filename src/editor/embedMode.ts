@@ -5,8 +5,30 @@ import { actions, getState, subscribe as subscribeProject } from "../store/proje
 import { isRailCollapsed, setRailCollapsed, subscribeRails } from "./sideRails";
 import { effectiveActive, isSectionItem, SECTION_IDS, type SectionId } from "./dock/railLayout";
 import { activateRailItem, getRailLayout, subscribeRailLayout } from "./dock/railStore";
-import { getActiveDraftId, listDrafts, newDraftId, openDraft, saveDraft, setActiveDraftId } from "./io/drafts";
-import { newProject } from "./io/proc";
+import type { EmbedDraftBridge } from "./embedDraftBridge";
+import {
+  embedHideHeader,
+  embedHideRail,
+  embedRailSide,
+  embedSkinFamily,
+  embedThemeParam,
+  isEmbedMode,
+  isHostChrome,
+  nonNegativePxParam,
+  queryParams,
+} from "./embedQuery";
+
+const ONLINE_BUILD = typeof import.meta.env !== "undefined" && import.meta.env.VITE_PC_ONLINE === "1";
+
+export {
+  embedHideHeader,
+  embedHideRail,
+  embedRailSide,
+  embedSkinFamily,
+  embedThemeParam,
+  isEmbedMode,
+  isHostChrome,
+};
 
 /**
  * Embed mode detection and parent-shell bridge for hosting PromptCut inside an
@@ -46,75 +68,6 @@ import { newProject } from "./io/proc";
  *     - `{ type: "promptcut:layout", upperHeight }`
  *     - `{ type: "promptcut:drafts", activeDraftId, drafts: [{ id, name, updatedAt, clipCount }] }`
  */
-
-function queryParams(): URLSearchParams | null {
-  if (typeof location === "undefined") return null;
-  try {
-    return new URLSearchParams(location.search);
-  } catch {
-    return null;
-  }
-}
-
-function truthyParam(q: URLSearchParams | null, name: string): boolean {
-  if (!q) return false;
-  const v = (q.get(name) || "").trim().toLowerCase();
-  return v === "1" || v === "true";
-}
-
-function nonNegativePxParam(q: URLSearchParams | null, name: string): number {
-  if (!q) return 0;
-  const n = Number(q.get(name));
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
-}
-
-export function isEmbedMode(): boolean {
-  const q = queryParams();
-  if (!q) return false;
-  const embed = (q.get("embed") || "").trim().toLowerCase();
-  if (embed && embed !== "0" && embed !== "false") return true;
-  return truthyParam(q, "hideAi");
-}
-
-export function embedRailSide(): "left" | "right" {
-  const q = queryParams();
-  if (!q) return "left";
-  return (q.get("rail") || "").trim().toLowerCase() === "right" ? "right" : "left";
-}
-
-export function embedHideRail(): boolean {
-  const q = queryParams();
-  if (!q) return false;
-  if ((q.get("chrome") || "").trim().toLowerCase() === "host") return true;
-  return truthyParam(q, "hideRail");
-}
-
-export function embedHideHeader(): boolean {
-  const q = queryParams();
-  if (!q) return false;
-  if ((q.get("chrome") || "").trim().toLowerCase() === "host") return true;
-  return truthyParam(q, "hideHeader");
-}
-
-export function isHostChrome(): boolean {
-  return embedHideRail() && embedHideHeader();
-}
-
-export function embedSkinFamily(): string | undefined {
-  const q = queryParams();
-  if (!q) return undefined;
-  const explicit = (q.get("skin") || "").trim().toLowerCase();
-  if (explicit) return explicit;
-  return isHostChrome() ? "minimal" : undefined;
-}
-
-export function embedThemeParam(): "light" | "dark" | null {
-  const q = queryParams();
-  if (!q) return null;
-  const t = (q.get("theme") || "").trim().toLowerCase();
-  if (t === "light" || t === "dark") return t;
-  return null;
-}
 
 function normalizeTheme(value: unknown): "light" | "dark" | null {
   if (value === "light" || value === "dark") return value;
@@ -243,6 +196,7 @@ export function initEmbedBridge(): () => void {
   if (embedRailSide() === "right") document.documentElement.dataset.pcEmbedRail = "right";
   if (isHostChrome()) document.documentElement.dataset.pcHostChrome = "1";
 
+  let disposed = false;
   let lastStateJson = "";
   const emitState = (force = false) => {
     const state = readHostState();
@@ -252,114 +206,12 @@ export function initEmbedBridge(): () => void {
     postToParent(state);
   };
 
-  const emitDrafts = async () => {
-    try {
-      const list = await listDrafts();
-      const drafts = list
-        .filter((d) => !d.broken)
-        .map((d) => ({
-          id: d.id,
-          name: d.name,
-          updatedAt: d.updatedAt,
-          clipCount: d.clips,
-        }));
-      postToParent({
-        type: "promptcut:drafts",
-        activeDraftId: getActiveDraftId(),
-        drafts,
-      });
-    } catch {
-      // ignore if draft API is unavailable (e.g. online build)
-    }
-  };
-
-  let draftOpBusy = false;
-  const autoSaveCurrentIfDirty = async () => {
-    const curId = getActiveDraftId();
-    if (curId && getState().dirty) {
-      try {
-        await saveDraft(curId);
-      } catch {
-        // best-effort autosave before switching
-      }
-    }
-  };
-
-  const handleOpenDraft = async (id: string) => {
-    if (!id || draftOpBusy) return;
-    if (id === getActiveDraftId()) {
-      await emitDrafts();
-      return;
-    }
-    draftOpBusy = true;
-    try {
-      await autoSaveCurrentIfDirty();
-      await openDraft(id);
-      setActiveDraftId(id);
-      emitState(true);
-      await emitDrafts();
-    } catch {
-      await emitDrafts();
-    } finally {
-      draftOpBusy = false;
-    }
-  };
-
-  const handleCreateDraft = async (rawName?: string) => {
-    if (draftOpBusy) return;
-    draftOpBusy = true;
-    try {
-      await autoSaveCurrentIfDirty();
-      const name = (rawName || "").trim() || tr("Untitled");
-      const id = newDraftId();
-      newProject(name);
-      actions.addCardClip("blur-text", 0, {
-        duration: 4,
-        params: { text: name, subtext: tr("Created in workspace") },
-      });
-      actions.select([]);
-      actions.seek(1.0);
-      setActiveDraftId(id);
-      await saveDraft(id);
-      emitState(true);
-      await emitDrafts();
-    } catch {
-      await emitDrafts();
-    } finally {
-      draftOpBusy = false;
-    }
-  };
-
-  const handleRenameDraft = async (id: string, rawName: string) => {
-    const name = rawName.trim();
-    if (!id || !name || draftOpBusy) return;
-    draftOpBusy = true;
-    try {
-      if (id === getActiveDraftId()) {
-        actions.setProjectMeta({ name });
-        await saveDraft(id);
-      } else {
-        const res = await fetch(`/api/projects/${encodeURIComponent(id)}`);
-        if (res.ok) {
-          const doc = await res.json();
-          if (doc && typeof doc === "object") {
-            if (doc.project && typeof doc.project === "object") doc.project.name = name;
-            else doc.name = name;
-            await fetch(`/api/projects/${encodeURIComponent(id)}`, {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(doc),
-            });
-          }
-        }
-      }
-      emitState(true);
-      await emitDrafts();
-    } catch {
-      // ignore rename errors
-    } finally {
-      draftOpBusy = false;
-    }
+  let draftBridgePromise: Promise<EmbedDraftBridge> | null = null;
+  const getDraftBridge = (): Promise<EmbedDraftBridge> | null => {
+    if (ONLINE_BUILD) return null;
+    return (draftBridgePromise ??= import("./embedDraftBridge").then((m) =>
+      m.createEmbedDraftBridge({ postToParent, emitState, isDisposed: () => disposed }),
+    ));
   };
 
   const notifyReady = () => {
@@ -374,7 +226,9 @@ export function initEmbedBridge(): () => void {
     if (lastReportedUpperHeight > 0) {
       postToParent({ type: "promptcut:layout", upperHeight: lastReportedUpperHeight });
     }
-    void emitDrafts();
+    if (!ONLINE_BUILD) {
+      void getDraftBridge()?.then((b) => b.emitDrafts()).catch(() => {});
+    }
   };
 
   const handleSetSection = (section: unknown, toggle: boolean) => {
@@ -399,6 +253,7 @@ export function initEmbedBridge(): () => void {
   };
 
   const onMessage = (event: MessageEvent) => {
+    if (event.source !== window.parent) return;
     const data = event.data;
     if (!data || typeof data !== "object") return;
     const msg = data as {
@@ -424,14 +279,18 @@ export function initEmbedBridge(): () => void {
         ...(typeof msg.left === "number" ? { left: msg.left } : {}),
         ...(typeof msg.right === "number" ? { right: msg.right } : {}),
       });
-    } else if (msg.type === "promptcut:listDrafts") {
-      void emitDrafts();
-    } else if (msg.type === "promptcut:openDraft" && typeof msg.id === "string") {
-      void handleOpenDraft(msg.id);
-    } else if (msg.type === "promptcut:createDraft") {
-      void handleCreateDraft(typeof msg.name === "string" ? msg.name : undefined);
-    } else if (msg.type === "promptcut:renameDraft" && typeof msg.id === "string" && typeof msg.name === "string") {
-      void handleRenameDraft(msg.id, msg.name);
+    } else if (!ONLINE_BUILD && msg.type === "promptcut:listDrafts") {
+      void getDraftBridge()?.then((b) => b.emitDrafts()).catch(() => {});
+    } else if (!ONLINE_BUILD && msg.type === "promptcut:openDraft" && typeof msg.id === "string") {
+      const id = msg.id;
+      void getDraftBridge()?.then((b) => b.openDraft(id)).catch(() => {});
+    } else if (!ONLINE_BUILD && msg.type === "promptcut:createDraft") {
+      const name = typeof msg.name === "string" ? msg.name : undefined;
+      void getDraftBridge()?.then((b) => b.createDraft(name)).catch(() => {});
+    } else if (!ONLINE_BUILD && msg.type === "promptcut:renameDraft" && typeof msg.id === "string" && typeof msg.name === "string") {
+      const id = msg.id;
+      const name = msg.name;
+      void getDraftBridge()?.then((b) => b.renameDraft(id, name)).catch(() => {});
     } else if (msg.type === "yj-studio:ping" || msg.type === "promptcut:ping") {
       notifyReady();
     }
@@ -446,21 +305,14 @@ export function initEmbedBridge(): () => void {
   // In host-chrome mode, if no explicit ?draft= / ?open= / ?join= was given and local drafts exist,
   // auto-open the first draft so the workspace sidebar highlights an active real draft immediately.
   const q = queryParams();
-  if (isHostChrome() && q && !q.has("draft") && !q.has("open") && !q.has("join")) {
-    void listDrafts()
-      .then((list) => {
-        const first = list.find((d) => !d.broken);
-        if (first && !getActiveDraftId()) {
-          return handleOpenDraft(first.id);
-        }
-        return emitDrafts();
-      })
-      .catch(() => {});
+  if (!ONLINE_BUILD && isHostChrome() && q && !q.has("draft") && !q.has("open") && !q.has("join")) {
+    void getDraftBridge()?.then((b) => b.autoOpenInitialDraft()).catch(() => {});
   }
 
   notifyReady();
 
   return () => {
+    disposed = true;
     window.removeEventListener("message", onMessage);
     unsubProject();
     unsubRail();

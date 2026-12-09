@@ -28,7 +28,7 @@ import { ONLINE } from "../online/mode";
 import { singleStageTier, tierStart } from "../online/onlineTier";
 import { onlineStageState, stageLayout } from "../online/stageOrigins";
 import { STAGE_ENTRY_FILE } from "../online/isolation/stageGuard";
-import { isEmbedMode } from "./embedMode";
+import { isEmbedMode } from "./embedQuery";
 import { tr } from "../i18n/index.ts";
 
 /** Stage instance name. **Only an instance name, unrelated to the role** (E1): which one is `front` is decided by `setRole` */

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+const ONLINE_BUILD = typeof import.meta.env !== "undefined" && import.meta.env.VITE_PC_ONLINE === "1";
+
 function isEmbedQuery(): boolean {
   if (typeof location === "undefined") return false;
   try {
@@ -82,7 +84,7 @@ async function ask(tries: number): Promise<Probe> {
       if (!r.ok) return { ok: false };
       const d = await r.json();
       if (d?.ready && typeof d.url === "string") {
-        return { ok: true, url: usePrerenderProxy() ? "/api/prerender/proxy" : d.url };
+        return { ok: true, url: !ONLINE_BUILD && usePrerenderProxy() && typeof d.proxyUrl === "string" ? d.proxyUrl : d.url };
       }
     } catch {
       return { ok: false };
