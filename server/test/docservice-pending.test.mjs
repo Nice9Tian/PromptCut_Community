@@ -1,6 +1,7 @@
 /**
  * Document service core backlog readings to modules, and project snapshot retrieval throttled by
- * backlog (contract `docs/plan/render-queue-contract.md` J.11, test cases C8, C9).
+ * backlog (contract `docs/plan/render-queue-contract.md` J.11, test cases C8, C9), and the events
+ * listing throttled the same way (C10).
  * Run: node --test server/test/docservice-pending.test.mjs
  *
  * Ports are always 0. Slow connections use the raw TCP client from `fake-raw-ws.mjs`: it can stop
@@ -11,9 +12,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createDocService } from '../docservice/service.mjs';
 import { projectModule } from '../docservice/modules/project.mjs';
+import { contentModule } from '../docservice/modules/content.mjs';
+import { eventsModule } from '../docservice/modules/events.mjs';
 import { createMemoryStore } from '../docservice/store/index.mjs';
 import { createWsEndpoint, createProjectClient } from '../render-node/index.mjs';
-import { sleep, waitFor } from './fake-ws-kit.mjs';
+import { sleep, waitFor, wsClient, byReq } from './fake-ws-kit.mjs';
 import { rawWsClient } from './fake-raw-ws.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -118,4 +121,55 @@ test('C9 a slow consumer fetches a 5 MiB snapshot: throttled by backlog, not dro
   assert.equal(joined.length, text.length);
   assert.ok(joined === text, 'the joined text is identical to the original, character for character');
   assert.equal(sha256(joined), digest);
+});
+
+test('C10 a slow consumer lists events that add up to more than the backlog limit: events.listing comes in parts throttled by backlog, a reply right after it is not dropped with 1013, every item arrives in order', { timeout: 60_000 }, async (t) => {
+  const store = createMemoryStore();
+  const project = projectModule({ store });
+  const content = contentModule({ store });
+  const events = eventsModule({ project, content });
+  const env = await startService({ modules: [project, content, events] });   // maxPendingBytes takes default 1 MiB
+  t.after(() => env.service.close());
+
+  // About 2.4 MiB of kept events: 40 text replies of 60k characters each
+  const writer = wsClient(`ws://127.0.0.1:${env.port}/`);
+  t.after(() => writer.close());
+  await writer.opened;
+  const COUNT = 40;
+  for (let i = 0; i < COUNT; i += 1) {
+    writer.send({ type: 'events.text', projectId: 'P', eventId: `m-${i}`, text: `${i}:${'x'.repeat(60_000)}`, reqId: `w${i}` });
+    await writer.next(byReq(`w${i}`), 5000);
+  }
+
+  // Slow consumer: pauses reading after each chunk read, resumes at a rate of about 0.8 MiB/s
+  const RATE = 0.8 * 1024 * 1024;
+  const slow = await rawWsClient(env.port, { keep: true });
+  t.after(() => slow.destroy());
+  slow.sock.on('data', (chunk) => {
+    slow.pause();
+    setTimeout(() => slow.resume(), Math.ceil((chunk.length / RATE) * 1000));
+  });
+  let closed = false;
+  slow.ended.then(() => { closed = true; });
+  // The listing, and right behind it a small request on the same connection (the page sends
+  // project.op / merge.list straight after events.list): before, the small reply found the whole
+  // listing still in the send buffer and the connection was closed with 1013
+  slow.send({ type: 'events.list', projectId: 'P', reqId: 'l' });
+  slow.send({ type: 'events.list', projectId: 'Q', reqId: 'q' });
+  const isLast = (m) => m?.type === 'events.listing' && m.reqId === 'q';
+  await waitFor(() => closed || slow.inbox.some(isLast), 50_000, 'received the second listing or the connection closed');
+
+  assert.equal(slow.closeFrame, null, `the connection was closed: ${JSON.stringify(slow.closeFrame)}`);
+  assert.deepEqual(env.backpressure(), [], 'no backpressure disconnect');
+  const parts = slow.inbox.filter((m) => m?.type === 'events.listing' && m.reqId === 'l');
+  assert.ok(parts.length > 1, `split into multiple parts: ${parts.length}`);
+  parts.forEach((p, i) => {
+    assert.equal(p.part, i, 'ascending by part');
+    assert.equal(p.parts, parts.length, 'parts is consistent');
+    assert.ok(Buffer.byteLength(JSON.stringify(p), 'utf8') <= 300 * 1024, `part ${i} stays small`);
+  });
+  assert.deepEqual(parts.flatMap((p) => p.items.map((it) => it.eventId)), Array.from({ length: COUNT }, (_, i) => `m-${i}`), 'every item, oldest first');
+  const last = slow.inbox.find(isLast);
+  assert.deepEqual([last.items, last.part, last.parts], [[], 0, 1], 'an empty listing is one part with no items');
+  assert.ok(slow.inbox.indexOf(last) > slow.inbox.indexOf(parts.at(-1)), 'the second listing follows the whole first one');
 });
