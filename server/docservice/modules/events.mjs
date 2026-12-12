@@ -17,6 +17,17 @@
  * events. A copy of recent events per project is kept in memory (retrieved via `events.list`) without
  * persisting to disk: fresh events start after a restart.
  *
+ * `events.list` answers with one or more `events.listing` messages, oldest items first, each carrying
+ * `part` / `parts` (0-based index and total). The kept events can add up to far more than the core's
+ * backlog limit (`ctx.maxPendingBytes`, 1 MiB by default, H.2): one message with all of them was
+ * written straight into the send buffer, and on a slow link the next small reply on the same
+ * connection pushed the backlog over the limit, so the core closed it with 1013 and the page
+ * reconnected into the same listing forever. Parts are at most a quarter of the limit (a single item
+ * larger than that goes alone), and each waits until this connection's backlog (`ctx.pendingBytes`)
+ * is below half the limit, like project snapshot parts (J.11). Listings on the same connection are
+ * sent one after another and stop when it disconnects. A page merges items by `eventId`, so it needs
+ * nothing new to read the parts.
+ *
  * Both events can carry `callId` (the model-side id of this tool call, used by the page AI panel to
  * match against chat records; c65-integ2). Completion events can carry `opId`, `rev`, and `inverse`
  * (inverse operation) written to the project by this call, broadcast as-is and recorded in
@@ -43,6 +54,12 @@ export const EVENTS_LIMITS = Object.freeze({
 });
 
 export const EVENT_STATUSES = Object.freeze(['ok', 'error', 'cancelled']);
+
+/** Pacing of `events.listing` parts: re-check the backlog every `pollMs`; parts at most `PART_BYTES` (and a quarter of the backlog limit) */
+export const EVENTS_LISTING_PACE = Object.freeze({ pollMs: 20, PART_BYTES: 256 * 1024 });
+
+/** Used when the core omits `ctx.maxPendingBytes` (same as the core default, H.2) */
+const DEFAULT_MAX_PENDING_BYTES = 1024 * 1024;
 
 const PROJECT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const EVENT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -91,14 +108,18 @@ export const eventDetailKey = (projectId, eventId) => `${projectId}/${eventId}`;
  * @param {{ putFromModule(args: object): object }} [options.content] Content module in the same space
  *   (for writing `event-detail`); events carrying `detail` return `unsupported` when omitted
  * @param {() => number} [options.now] Defaults to `ctx.now()`
+ * @param {number} [options.pollMs] How often a waiting `events.listing` part re-checks the backlog,
+ *   defaults to `EVENTS_LISTING_PACE.pollMs` (20 ms)
  */
-export function eventsModule({ project, content = null, now } = {}) {
+export function eventsModule({ project, content = null, now, pollMs = EVENTS_LISTING_PACE.pollMs } = {}) {
   if (!project || typeof project.publishToProject !== 'function') throw new TypeError('eventsModule: project must be a project module with publishToProject');
   /** connId → principal */
   const principals = new Map();
   /** projectId → Map<eventId, record> (insertion order, drops earliest when exceeding limit) */
   const recent = new Map();
-  const stats = { created: 0, completed: 0, texts: 0, details: 0 };
+  /** connId → { queue, waiting, alive }: listing parts queued on this connection */
+  const senders = new Map();
+  const stats = { created: 0, completed: 0, texts: 0, details: 0, listings: 0, listingParts: 0 };
 
   const clock = (ctx) => (typeof now === 'function' ? now() : ctx.now());
 
@@ -219,10 +240,78 @@ export function eventsModule({ project, content = null, now } = {}) {
     broadcast(connId, projectId, { projectId, eventId, phase: 'text', text: msg.text, actor, at });
   }
 
+  const maxPendingOf = (ctx) => (Number.isFinite(ctx.maxPendingBytes) && ctx.maxPendingBytes > 0 ? ctx.maxPendingBytes : DEFAULT_MAX_PENDING_BYTES);
+  const partBytesOf = (ctx) => Math.max(1024, Math.min(EVENTS_LISTING_PACE.PART_BYTES, Math.floor(maxPendingOf(ctx) / 4)));
+  const wait = (ms) => new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
+  });
+
+  /** Groups items in order into parts of at most `limit` serialized bytes; an item larger than that is a part of its own */
+  function splitItems(items, limit) {
+    const parts = [];
+    let cur = [];
+    let bytes = 0;
+    for (const it of items) {
+      const n = Buffer.byteLength(JSON.stringify(it), 'utf8') + 1;
+      if (cur.length && bytes + n > limit) {
+        parts.push(cur);
+        cur = [];
+        bytes = 0;
+      }
+      cur.push(it);
+      bytes += n;
+    }
+    if (cur.length || !parts.length) parts.push(cur);
+    return parts;
+  }
+
+  /**
+   * Sends this connection's queued parts in order, each once its backlog is below half the limit;
+   * while the backlog is low they go out at once (so a small listing is still answered in the same
+   * turn, before replies to later messages), otherwise it re-checks after `pollMs`. Stops when the
+   * connection disconnects or the core refuses a send.
+   */
+  function pump(ctx, connId, sender) {
+    const limit = maxPendingOf(ctx);
+    const pendingOf = typeof ctx.pendingBytes === 'function' ? (id) => ctx.pendingBytes(id) : () => 0;
+    try {
+      while (sender.alive && sender.queue.length) {
+        if (pendingOf(connId) >= limit / 2) {
+          sender.waiting = true;
+          wait(pollMs).then(() => {
+            sender.waiting = false;
+            pump(ctx, connId, sender);
+          });
+          return;
+        }
+        const m = sender.queue.shift();
+        if (ctx.send(connId, m) === false) {
+          sender.queue.length = 0;
+          return;
+        }
+        stats.listingParts += 1;
+      }
+    } catch (err) {
+      sender.queue.length = 0;
+      ctx.log?.('module.error', { module: EVENTS_MODULE, type: 'events.list', message: String(err?.message ?? err) });
+    }
+  }
+
   function list(ctx, connId, msg, reqId) {
     const projectId = checkProjectId(msg.projectId);
     const items = [...(recent.get(projectId)?.values() ?? [])].map((r) => ({ ...r }));
-    reply(ctx, connId, { type: 'events.listing', projectId, items }, reqId);
+    const parts = splitItems(items, partBytesOf(ctx));
+    const messages = parts.map((part, i) => {
+      const m = { type: 'events.listing', projectId, items: part, part: i, parts: parts.length };
+      if (reqId !== undefined) m.reqId = reqId;
+      return m;
+    });
+    stats.listings += 1;
+    let sender = senders.get(connId);
+    if (!sender) senders.set(connId, (sender = { queue: [], waiting: false, alive: true }));
+    sender.queue.push(...messages);
+    if (!sender.waiting) pump(ctx, connId, sender);
   }
 
   const HANDLERS = { 'events.create': create, 'events.complete': complete, 'events.text': text, 'events.list': list };
@@ -237,6 +326,11 @@ export function eventsModule({ project, content = null, now } = {}) {
 
     disconnect(ctx, connId) {
       principals.delete(connId);
+      const sender = senders.get(connId);
+      if (sender) {
+        sender.alive = false;
+        senders.delete(connId);
+      }
     },
 
     handle(ctx, connId, msg) {
