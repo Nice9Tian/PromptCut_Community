@@ -25,8 +25,11 @@
  * reconnected into the same listing forever. Parts are at most a quarter of the limit (a single item
  * larger than that goes alone), and each waits until this connection's backlog (`ctx.pendingBytes`)
  * is below half the limit, like project snapshot parts (J.11). Listings on the same connection are
- * sent one after another and stop when it disconnects. A page merges items by `eventId`, so it needs
- * nothing new to read the parts.
+ * sent one after another and stop when it disconnects. While a connection already has listing parts
+ * queued behind backpressure, further `events.list` requests that would exceed the per-connection
+ * queue cap (`EVENTS_LISTING_PACE.MAX_QUEUED_PARTS` / `MAX_QUEUED_BYTES`) are refused with
+ * `error { reason: 'busy' }` so a stalled client cannot grow the queue without bound. A page merges
+ * items by `eventId`, so it needs nothing new to read the parts.
  *
  * Both events can carry `callId` (the model-side id of this tool call, used by the page AI panel to
  * match against chat records; c65-integ2). Completion events can carry `opId`, `rev`, and `inverse`
@@ -55,8 +58,19 @@ export const EVENTS_LIMITS = Object.freeze({
 
 export const EVENT_STATUSES = Object.freeze(['ok', 'error', 'cancelled']);
 
-/** Pacing of `events.listing` parts: re-check the backlog every `pollMs`; parts at most `PART_BYTES` (and a quarter of the backlog limit) */
-export const EVENTS_LISTING_PACE = Object.freeze({ pollMs: 20, PART_BYTES: 256 * 1024 });
+/**
+ * Pacing and per-connection queue bounds for `events.listing` parts:
+ * - re-check the backlog every `pollMs`;
+ * - parts at most `PART_BYTES` (and a quarter of the backlog limit);
+ * - while a connection already has queued parts waiting on backpressure, additional `events.list`
+ *   requests cannot push its queue past `MAX_QUEUED_PARTS` or `MAX_QUEUED_BYTES`.
+ */
+export const EVENTS_LISTING_PACE = Object.freeze({
+  pollMs: 20,
+  PART_BYTES: 256 * 1024,
+  MAX_QUEUED_PARTS: 64,
+  MAX_QUEUED_BYTES: 4 * 1024 * 1024,
+});
 
 /** Used when the core omits `ctx.maxPendingBytes` (same as the core default, H.2) */
 const DEFAULT_MAX_PENDING_BYTES = 1024 * 1024;
@@ -65,6 +79,7 @@ const PROJECT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const EVENT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const isReqId = (v) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
+const positive = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback);
 
 class BadMessage extends Error {}
 function bad(detail) { throw new BadMessage(detail); }
@@ -110,22 +125,42 @@ export const eventDetailKey = (projectId, eventId) => `${projectId}/${eventId}`;
  * @param {() => number} [options.now] Defaults to `ctx.now()`
  * @param {number} [options.pollMs] How often a waiting `events.listing` part re-checks the backlog,
  *   defaults to `EVENTS_LISTING_PACE.pollMs` (20 ms)
+ * @param {number} [options.maxQueuedParts] Per-connection cap on queued `events.listing` parts when
+ *   a listing is already waiting on backpressure, defaults to `EVENTS_LISTING_PACE.MAX_QUEUED_PARTS`
+ * @param {number} [options.maxQueuedBytes] Per-connection cap on queued `events.listing` bytes when
+ *   a listing is already waiting on backpressure, defaults to `EVENTS_LISTING_PACE.MAX_QUEUED_BYTES`
  */
-export function eventsModule({ project, content = null, now, pollMs = EVENTS_LISTING_PACE.pollMs } = {}) {
+export function eventsModule({
+  project,
+  content = null,
+  now,
+  pollMs = EVENTS_LISTING_PACE.pollMs,
+  maxQueuedParts = EVENTS_LISTING_PACE.MAX_QUEUED_PARTS,
+  maxQueuedBytes = EVENTS_LISTING_PACE.MAX_QUEUED_BYTES,
+} = {}) {
   if (!project || typeof project.publishToProject !== 'function') throw new TypeError('eventsModule: project must be a project module with publishToProject');
+  const queuedPartsLimit = positive(maxQueuedParts, EVENTS_LISTING_PACE.MAX_QUEUED_PARTS);
+  const queuedBytesLimit = positive(maxQueuedBytes, EVENTS_LISTING_PACE.MAX_QUEUED_BYTES);
   /** connId → principal */
   const principals = new Map();
   /** projectId → Map<eventId, record> (insertion order, drops earliest when exceeding limit) */
   const recent = new Map();
-  /** connId → { queue, waiting, alive }: listing parts queued on this connection */
+  /** connId → { queue: { message, bytes }[], queuedBytes: number, waiting: boolean, alive: boolean }: listing parts queued on this connection */
   const senders = new Map();
-  const stats = { created: 0, completed: 0, texts: 0, details: 0, listings: 0, listingParts: 0 };
+  const stats = { created: 0, completed: 0, texts: 0, details: 0, listings: 0, listingParts: 0, listingsRejected: 0 };
 
   const clock = (ctx) => (typeof now === 'function' ? now() : ctx.now());
 
   function reply(ctx, connId, message, reqId) {
     if (reqId !== undefined) message.reqId = reqId;
-    ctx.send(connId, message);
+    if (ctx.send(connId, message) === false) {
+      const sender = senders.get(connId);
+      if (sender) {
+        sender.alive = false;
+        sender.queue.length = 0;
+        sender.queuedBytes = 0;
+      }
+    }
   }
 
   function remember(projectId, eventId, patch) {
@@ -255,14 +290,14 @@ export function eventsModule({ project, content = null, now, pollMs = EVENTS_LIS
     for (const it of items) {
       const n = Buffer.byteLength(JSON.stringify(it), 'utf8') + 1;
       if (cur.length && bytes + n > limit) {
-        parts.push(cur);
+        parts.push({ items: cur, bytes });
         cur = [];
         bytes = 0;
       }
       cur.push(it);
       bytes += n;
     }
-    if (cur.length || !parts.length) parts.push(cur);
+    if (cur.length || !parts.length) parts.push({ items: cur, bytes });
     return parts;
   }
 
@@ -285,32 +320,64 @@ export function eventsModule({ project, content = null, now, pollMs = EVENTS_LIS
           });
           return;
         }
-        const m = sender.queue.shift();
-        if (ctx.send(connId, m) === false) {
+        const entry = sender.queue.shift();
+        sender.queuedBytes = Math.max(0, sender.queuedBytes - entry.bytes);
+        if (ctx.send(connId, entry.message) === false) {
+          sender.alive = false;
           sender.queue.length = 0;
+          sender.queuedBytes = 0;
           return;
         }
         stats.listingParts += 1;
       }
     } catch (err) {
       sender.queue.length = 0;
+      sender.queuedBytes = 0;
       ctx.log?.('module.error', { module: EVENTS_MODULE, type: 'events.list', message: String(err?.message ?? err) });
     }
   }
 
   function list(ctx, connId, msg, reqId) {
     const projectId = checkProjectId(msg.projectId);
+    let sender = senders.get(connId);
+    if (sender && !sender.alive) return;
+    if (sender && sender.queue.length > 0 && (sender.queue.length >= queuedPartsLimit || sender.queuedBytes >= queuedBytesLimit)) {
+      stats.listingsRejected += 1;
+      throw new Refused('busy', 'Too many queued event listings on this connection');
+    }
     const items = [...(recent.get(projectId)?.values() ?? [])].map((r) => ({ ...r }));
     const parts = splitItems(items, partBytesOf(ctx));
-    const messages = parts.map((part, i) => {
-      const m = { type: 'events.listing', projectId, items: part, part: i, parts: parts.length };
-      if (reqId !== undefined) m.reqId = reqId;
-      return m;
+    const envelopeBytes = Buffer.byteLength(
+      JSON.stringify({
+        type: 'events.listing',
+        projectId,
+        items: [],
+        part: parts.length,
+        parts: parts.length,
+        ...(reqId !== undefined ? { reqId } : {}),
+      }),
+      'utf8',
+    );
+    let addedBytes = 0;
+    const entries = parts.map(({ items: part, bytes }, i) => {
+      const message = { type: 'events.listing', projectId, items: part, part: i, parts: parts.length };
+      if (reqId !== undefined) message.reqId = reqId;
+      const entryBytes = envelopeBytes + bytes;
+      addedBytes += entryBytes;
+      return { message, bytes: entryBytes };
     });
+    if (
+      sender &&
+      sender.queue.length > 0 &&
+      (sender.queue.length + entries.length > queuedPartsLimit || sender.queuedBytes + addedBytes > queuedBytesLimit)
+    ) {
+      stats.listingsRejected += 1;
+      throw new Refused('busy', 'Too many queued event listings on this connection');
+    }
     stats.listings += 1;
-    let sender = senders.get(connId);
-    if (!sender) senders.set(connId, (sender = { queue: [], waiting: false, alive: true }));
-    sender.queue.push(...messages);
+    if (!sender) senders.set(connId, (sender = { queue: [], queuedBytes: 0, waiting: false, alive: true }));
+    sender.queue.push(...entries);
+    sender.queuedBytes += addedBytes;
     if (!sender.waiting) pump(ctx, connId, sender);
   }
 
@@ -329,6 +396,8 @@ export function eventsModule({ project, content = null, now, pollMs = EVENTS_LIS
       const sender = senders.get(connId);
       if (sender) {
         sender.alive = false;
+        sender.queue.length = 0;
+        sender.queuedBytes = 0;
         senders.delete(connId);
       }
     },
@@ -347,7 +416,13 @@ export function eventsModule({ project, content = null, now, pollMs = EVENTS_LIS
     },
 
     describe() {
-      return { ...stats, projects: recent.size };
+      let queuedParts = 0;
+      let queuedBytes = 0;
+      for (const s of senders.values()) {
+        queuedParts += s.queue.length;
+        queuedBytes += s.queuedBytes;
+      }
+      return { ...stats, projects: recent.size, queuedParts, queuedBytes };
     },
   };
 }
