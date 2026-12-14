@@ -4,16 +4,16 @@
  * - createReadyIndex / createReadyHub denseRanges, lastSegment, setActive / publishActive, backlog & reset
  * - StreamProducer active lifecycle: reset -> capture -> encode -> layer (ranges + denseRanges + lastSegment) -> active: []
  *
- * Run: node --test server/test/prerender-active-ready.test.mjs
+ * Run: npm test -- server/test/prerender-active-ready.test.mjs
  */
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PNG } from 'pngjs';
 import { denseSegmentRanges, readySegmentRanges } from '../asset-store/stream-store.mjs';
 import { createReadyHub, createReadyIndex } from '../ready-index.mjs';
-import { StreamProducer } from '../frame-stream.mjs';
 
 /** Build a tiny valid fMP4 buffer (ftyp + moov + moof + mdat) matching splitFmp4 / segmentInfo / initInfo */
 function box(type, payload) {
@@ -46,6 +46,40 @@ function fakeFmp4(sampleCount) {
   const mdat = box('mdat', Buffer.from('pixel-bytes'));
   return Buffer.concat([ftyp, moov, moof, mdat]);
 }
+
+const realFfmpeg = await import('../bakery/ffmpeg.mjs');
+const mockedFfmpeg = typeof mock.module === 'function';
+if (mockedFfmpeg) {
+  mock.module(new URL('../bakery/ffmpeg.mjs', import.meta.url).href, {
+    exports: {
+      ...realFfmpeg,
+      findFfmpeg: async () => 'ffmpeg-fake',
+      pickStreamEncoder: async () => ({ encoder: 'libx264', results: [] }),
+      openStreamSegmentEncoder: () => {
+        let written = 0;
+        return {
+          write: async () => { written++; },
+          finish: async () => ({ bytes: fakeFmp4(written), encodeMs: 1, tailMs: 0 }),
+          abort: async () => {},
+        };
+      },
+    },
+  });
+}
+
+const { StreamProducer } = await import('../frame-stream.mjs');
+
+/** Valid even-dimension 4x4 RGBA PNG (compatible with both pngAlphaBox and real yuv420p ffmpeg fallback) */
+const SHOT_PNG = (() => {
+  const png = new PNG({ width: 4, height: 4 });
+  for (let i = 0; i < png.data.length; i += 4) {
+    png.data[i] = 255;
+    png.data[i + 1] = 255;
+    png.data[i + 2] = 255;
+    png.data[i + 3] = 255;
+  }
+  return PNG.sync.write(png);
+})();
 
 test('denseSegmentRanges returns merged intervals of full-fps (stride === 1) segments only', () => {
   const manifest = {
@@ -161,8 +195,7 @@ test('StreamProducer emits active (reset -> capture -> encode) -> layer (ranges 
     const producer = new StreamProducer(pipeline, { env: {} });
     producer.attachRoute();
     producer.entryKey = 'E1';
-    producer.encoderName = 'libx264';
-    producer.encoder = async () => 'libx264';
+    const expectedEncoder = await producer.encoder();
 
     const key = 'a'.repeat(64);
     const spec = {
@@ -196,24 +229,6 @@ test('StreamProducer emits active (reset -> capture -> encode) -> layer (ranges 
     };
     producer.streams.set(key, state);
 
-    // Run a controlled mock segment lifecycle through real runSegment + storeSegment:
-    // Use exportSink = null and stub openStreamSegmentEncoder? Instead, we can verify the
-    // exact active -> layer -> active transition using a real fake bakery + fake encoder.
-    // Let's test via a minimal mock ffmpeg script that consumes stdin and outputs fakeFmp4(15) on stdout!
-    const fakeFfmpeg = path.join(root, 'fake-ffmpeg.mjs');
-    const mp4B64 = fakeFmp4(15).toString('base64');
-    await fs.writeFile(
-      fakeFfmpeg,
-      `#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => { process.stdout.write(Buffer.from('${mp4B64}', 'base64')); });\n`,
-      { mode: 0o755 },
-    );
-    producer.ffmpeg = fakeFfmpeg;
-
-    // Minimal valid 1x1 RGBA PNG for pngAlphaBox
-    const png1x1 = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-      'base64',
-    );
     const bakery = {
       streamLease: null,
       page: {
@@ -229,7 +244,7 @@ test('StreamProducer emits active (reset -> capture -> encode) -> layer (ranges 
       client: { async send() { return {}; } },
       async reset() {},
       async beginFrame(extra = {}) {
-        if (extra.screenshot?.format === 'png') return { screenshotData: png1x1.toString('base64') };
+        if (extra.screenshot?.format === 'png') return { screenshotData: SHOT_PNG.toString('base64') };
         return {};
       },
       async waitNet() {},
@@ -258,7 +273,7 @@ test('StreamProducer emits active (reset -> capture -> encode) -> layer (ranges 
     const firstActiveMsg = seen[0];
     assert.deepEqual(firstActiveMsg.items[0].groupClipIds, ['clip-a', 'clip-top']);
     assert.deepEqual(firstActiveMsg.items[0].aliases, ['clip-alias']);
-    assert.equal(firstActiveMsg.stats.encoder, 'libx264');
+    assert.equal(firstActiveMsg.stats.encoder, expectedEncoder);
     assert.equal(typeof seen.at(-1).stats.msPerFrame, 'number');
 
     // Pass 2: dense segment 0 (stride = 1)
