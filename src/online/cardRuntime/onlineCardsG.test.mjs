@@ -224,7 +224,7 @@ test("OCE-G-08 Wiring (checked against source)", () => {
   // Editor page: send packets, receive states, connect sound, set up gates
   const preview = read("editor/Preview.tsx");
   assert.match(preview, /c\.loadUserCards\(list, \{ sound: id === soundStageId\(\) \}\)/);
-  assert.match(preview, /function soundStageId\(\): StageId \{\s*return ONLINE && !dualStage\(\) \? "A" : "B";/, "Sound thread: with dual stages it is on instance B, with a single stage on A");
+  assert.match(preview, /function soundStageId\(\): StageId \{\s*return !dualStage\(\) && liveStage\(\) \? "A" : "B";/, "Sound thread: with dual stages it is on instance B, with a single stage on A");
   assert.match(preview, /setCardExecGate\(\{ site: onlineStageState\(\)\.cardExec, isolated: s\.enabled, reason: s\.enabled \? null : s\.reason, visual: true \}\)/);
   // Counted as runnable only when all attached stages report runnable: two for dual stage, one for
   // single stage (first tier of stage gate)
