@@ -93,7 +93,16 @@ const fsDeny = [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/out/cookies/*
  */
 const REACT_REFRESH_EXCLUDE = [/\/node_modules\//, /\/src\/cards\//, /\/src\/parts\//];
 
+const allowedHostsEnv = (process.env.PROMPTCUT_ALLOWED_HOSTS || "").trim();
+const allowedHostsOption =
+  allowedHostsEnv === "1" || allowedHostsEnv === "true"
+    ? true
+    : allowedHostsEnv
+      ? allowedHostsEnv.split(",").map((s) => s.trim()).filter(Boolean)
+      : undefined;
+
 const desktopConfig: UserConfig = {
+  ...(process.env.PROMPTCUT_BASE ? { base: process.env.PROMPTCUT_BASE } : {}),
   // Dependency pre-bundling cache defaults to node_modules/.vite in the checkout directory; when the
   // checkout directory is read-only (the host's render service runs as non-root, while the release
   // directory belongs to root), PROMPTCUT_VITE_CACHE_DIR points to a writable location
@@ -107,11 +116,12 @@ const desktopConfig: UserConfig = {
   // docservicePlugin (local document service) is always registered.
   // hostedGatePlugin is only active in host render service worker processes (page request gate,
   // `server/hosted-render/vite-gate.mjs`), empty elsewhere; it must precede all APIs
-  plugins: [localePlugin(), cloudSeamsPlugin(), hostedGatePlugin(), lanHostPlugin(), apiGuardPlugin(), stagePortsPlugin(), react({ exclude: REACT_REFRESH_EXCLUDE }), tailwindcss(), exportPlugin(), exportsListPlugin(), mirrorPlugin(), costsPlugin(), framesPlugin(), vitePluginAi(), sttPlugin(), shotsPlugin(), trackPlugin(), subjectPlugin(), mediaPlugin(), chatsPlugin(), vitePluginCards(), rawEolPlugin(), projectsPlugin(), visionPlugin(), skillPlugin(), skillStatePlugin(), collectPlugin(), webPlugin(), prerenderPlugin(), voicePlugin(), audioPlugin(), docservicePlugin(), lanOpenPlugin()],
+  plugins: [localePlugin(), cloudSeamsPlugin(), hostedGatePlugin(), lanHostPlugin(), apiGuardPlugin(), ...(process.env.PROMPTCUT_NO_STAGE_PORTS === "1" ? [] : [stagePortsPlugin()]), react({ exclude: REACT_REFRESH_EXCLUDE }), tailwindcss(), exportPlugin(), exportsListPlugin(), mirrorPlugin(), costsPlugin(), framesPlugin(), vitePluginAi(), sttPlugin(), shotsPlugin(), trackPlugin(), subjectPlugin(), mediaPlugin(), chatsPlugin(), vitePluginCards(), rawEolPlugin(), projectsPlugin(), visionPlugin(), skillPlugin(), skillStatePlugin(), collectPlugin(), webPlugin(), prerenderPlugin(), voicePlugin(), audioPlugin(), docservicePlugin(), lanOpenPlugin()],
   // Dependency scanning entry points only look for real pages: default `**/*.html` reads thousands
   // of snapshot .html files under out/frame-library as entries (`server/vite-scan-ignore.mjs`)
   optimizeDeps: { entries: DEP_SCAN_ENTRIES },
   server: {
+        ...(allowedHostsOption !== undefined ? { allowedHosts: allowedHostsOption } : {}),
         fs: { deny: fsDeny },
         watch: {
           /*

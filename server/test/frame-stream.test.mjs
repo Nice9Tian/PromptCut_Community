@@ -448,7 +448,7 @@ test('StreamProducer.rescan stages stream keys on the ready index (F5); republis
     // whose current version matches the entry this stream belongs to
     producer.streams.set(key, { spec: { streamKey: key, topClipId: 'y', clipIds: ['x', 'y'], kind: 'group', originFrame: 40 }, manifest: await producer.store.load(key), aliases: new Set(), entryKey: 'E' });
     producer.republish();
-    assert.deepEqual(seen.at(-1), { type: 'layer', clipId: 'y', kind: 'stream', key, ranges: [[2, 2]], groupClipIds: ['x', 'y'], originFrame: 40 });
+    assert.deepEqual(seen.at(-1), { type: 'layer', clipId: 'y', kind: 'stream', key, ranges: [[2, 2]], denseRanges: [[2, 2]], groupClipIds: ['x', 'y'], originFrame: 40 });
     assert.deepEqual(producer.claimLayers(), [{ clipId: 'y', kind: 'stream', key, originFrame: 40 }]);
     assert.deepEqual(producer.claimLayers('E'), [{ clipId: 'y', kind: 'stream', key, originFrame: 40 }]);
     assert.deepEqual(producer.claimLayers('OTHER'), [], 'other versions do not claim this stream');
