@@ -1166,3 +1166,42 @@
     box-shadow: 0 0 0 1px #39ff14, 0 0 18px rgba(57, 255, 20, 0.95), inset 0 0 11px rgba(57, 255, 20, 0.42);
   }
 }
+
+/* Light-skin high-contrast overrides (e.g. studio-light / VisuHive embed default) */
+[data-skin-mode="light"] .pc-tl-pv-btn.is-on {
+  border-color: rgba(22, 163, 74, 0.72);
+  background: rgba(34, 197, 94, 0.15);
+  color: #14532d;
+  box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.2);
+}
+[data-skin-mode="light"] .pc-tl-pv-stage.is-active {
+  border-color: rgba(22, 163, 74, 0.65);
+  background: rgba(57, 255, 20, 0.2);
+  color: #14532d;
+}
+[data-skin-mode="light"] .pc-tl-pv-stage.is-ready {
+  border-color: rgba(22, 163, 74, 0.5);
+  background: rgba(34, 197, 94, 0.15);
+  color: #166534;
+}
+[data-skin-mode="light"] .pc-tl-pv-stage.is-wait {
+  border-color: rgba(217, 119, 6, 0.55);
+  background: rgba(245, 158, 11, 0.16);
+  color: #92400e;
+}
+[data-skin-mode="light"] .pc-clip.is-prerender-heavy:not(.is-forbidden),
+[data-skin-mode="light"] .pc-clip.is-prerender-heavy:not(.is-selected):not(.is-forbidden):hover {
+  background: color-mix(in oklab, var(--clip) 11%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--clip) 32%, rgba(0, 0, 0, 0.12));
+}
+[data-skin-mode="light"] .pc-clip.is-prerender-heavy .pc-clip-line {
+  flex: 0 1 auto;
+  background: rgba(15, 23, 42, 0.62);
+  color: #ffffff;
+  text-shadow: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+[data-skin-mode="light"] .pc-clip.is-prerender-heavy .pc-clip-pv-badge {
+  margin-left: auto;
+}
