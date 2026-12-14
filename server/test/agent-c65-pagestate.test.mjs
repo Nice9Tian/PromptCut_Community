@@ -312,6 +312,21 @@ test('AP-7 events carry callId: the model-side id of this tool call goes unchang
   assert.ok(listing.items.some((it) => it.callId === 'toolu_01ABC' && it.opId === complete.opId));
 });
 
+test('AP-11 quiet calls (manifests fetched to build tool schemas): list_cards still runs, but emits no tool call events and adds nothing to events.list; an ordinary call still does', async (t) => {
+  const env = await startEnv(t);
+  const watcher = await seeded(env, 'p-ps-11', cutsProject());
+  const a = env.agent('p-ps-11');
+  const quiet = await a.call('list_cards', { detail: 'full' }, { quiet: true });
+  assert.ok(quiet.ok, String(quiet.error?.message ?? ''));
+  const loud = await a.call('list_cards', { detail: 'full' }, { callId: 'toolu_loud' });
+  assert.ok(loud.ok, String(loud.error?.message ?? ''));
+  await waitFor(() => watcher.events().filter((e) => e.callId === 'toolu_loud').length === 2, 3000, 'the ordinary call has both events');
+  assert.equal(watcher.events().length, 2, `only the ordinary call made events: ${JSON.stringify(watcher.events().map((e) => [e.phase, e.callId ?? null]))}`);
+  watcher.c.send({ type: 'events.list', projectId: 'p-ps-11', reqId: 'l11' });
+  const listing = await watcher.c.next((m) => m.type === 'events.listing' && m.reqId === 'l11', 3000);
+  assert.deepEqual(listing.items.map((it) => it.callId ?? null), ['toolu_loud']);
+});
+
 // ------------------------------------------------------------------ opIds of page-side tools
 
 test('AP-8 tools that stay on the page: when the page\'s reply carries opIds (wrapped), the version this chat has read is advanced, and the write that follows is not blocked by the changes it had the page make itself', async (t) => {

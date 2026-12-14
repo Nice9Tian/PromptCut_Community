@@ -92,6 +92,8 @@ export function createAgentInstance(env) {
    * retries of same call will not start a second job
    */
   const toolCallScope = new AsyncLocalStorage();
+  /** Read-only manifests fetched to build tool schemas: may be called with `schemaOnly` (no tool call events), see `callToolInternal` */
+  const SCHEMA_TOOLS = new Set(['list_cards', 'list_parts']);
   let editorRes = null;
   let nextCallId = 1;
   const pendingCalls = new Map                               ();
@@ -641,14 +643,23 @@ export function createAgentInstance(env) {
     projectCreativity: () => currentProjectCreativity(),
   });
 
-  function callToolInternal(toolIn, args, agent, callId) {
+  /**
+   * `schemaOnly`: the card / part manifest fetched to build tool schemas (`list_cards` / `list_parts`
+   * with `detail: "full"` on MCP `tools/list` in `server/mcp-server.mjs`, and the schema decorators in
+   * `server/agent/build-promptcut-tools.mjs` at the start of each direct API round). That is not an
+   * operation of any session, so when bound to a project replica it emits no tool call events: an MCP
+   * client lists tools often, each listing used to add two events of a few KB to the project, and the
+   * kept events (`events.list`) filled up with them. Only honoured for `SCHEMA_TOOLS`.
+   */
+  function callToolInternal(toolIn, args, agent, callId, { schemaOnly = false } = {}) {
     // Tools that modify the user interface have been renamed (`user_interface_` prefix,
     // server/tools/ui-names.mjs): old chat history still contains old names; when the model calls an
     // old name, execute as usual.
     // From here down (tool table, allowlist, gates, events), always use new names; convert back to the
     // old internal operation names when sending to the page
     const tool = modelToolName(toolIn);
-    return toolCallScope.run({ callId: typeof callId === 'string' ? callId : undefined }, () => callToolScoped(tool, args, agent, callId));
+    const quiet = schemaOnly === true && SCHEMA_TOOLS.has(tool);
+    return toolCallScope.run({ callId: typeof callId === 'string' ? callId : undefined, quiet }, () => callToolScoped(tool, args, agent, callId));
   }
 
   /**
@@ -824,7 +835,7 @@ export function createAgentInstance(env) {
      */
     return multiAgent.wrap(agent || '', tool, async () => {
       const binding = agentBinding;
-      if (binding) return binding.side.callTool(tool, args, { agent: agent || '', callId });
+      if (binding) return binding.side.callTool(tool, args, { agent: agent || '', callId, quiet: toolCallScope.getStore()?.quiet === true });
       // Replica not bound: writes execute via the page, and which clips were written is unknown here;
       // notify based on clips named in parameters (when bound, computed in agent-side from actual writes)
       try {
@@ -1181,7 +1192,7 @@ export function createAgentInstance(env) {
           callPairing,
           // meta.callId: the tool_use id from the direct API path (passed in from
           // promptcut-harness/tools/index.mjs); events include it, and the AI panel matches against it
-          callTool: async (name, args, meta) => await callToolInternal(name, args, agentId || undefined, typeof meta?.callId === 'string' ? meta.callId : undefined),
+          callTool: async (name, args, meta) => await callToolInternal(name, args, agentId || undefined, typeof meta?.callId === 'string' ? meta.callId : undefined, { schemaOnly: meta?.schemaOnly === true }),
           onEvent: (ev) => {
             if (ev.type === 'done' || ev.type === 'error') hasDone = true;
             if (ev.type === 'text' && typeof ev.delta === 'string') pendingText += ev.delta;
@@ -1325,7 +1336,7 @@ export function createAgentInstance(env) {
     req.on('end', async () => {
       if (over) return;
       try {
-        const { tool, args, agent, callId, pair, caller } = JSON.parse(body);
+        const { tool, args, agent, callId, pair, caller, schemaOnly } = JSON.parse(body);
         // callId: Claude Code brings it via MCP's _meta["claudecode/toolUseId"] (forwarded from
         // server/mcp-server.mjs); events include it
         let call = typeof callId === 'string' && callId.length <= 128 ? callId : undefined;
@@ -1351,7 +1362,7 @@ export function createAgentInstance(env) {
         const handle = desk ? desktopActivity.begin(desk.key, desk, String(tool), args) : null;
         let result;
         try {
-          result = await callToolInternal(tool, args, agentKey, call);
+          result = await callToolInternal(tool, args, agentKey, call, { schemaOnly: schemaOnly === true });
         } catch (e) {
           if (handle) desktopActivity.end(handle, null, e);
           throw e;
@@ -1870,7 +1881,7 @@ export function createAgentInstance(env) {
             // clearly that this step did not finish. Tool implementations run in a process-level serial lock,
             // so this merely prevents this round from idling; implementations that are genuinely stuck rely
             // on the round's wall-clock limit and watchdog fallback
-            const work = callToolInternal(name, args, agentId, typeof meta?.callId === 'string' ? meta.callId : undefined);
+            const work = callToolInternal(name, args, agentId, typeof meta?.callId === 'string' ? meta.callId : undefined, { schemaOnly: meta?.schemaOnly === true });
             activeTools.add(work);
             void work.finally(() => activeTools.delete(work)).catch(() => {});
             // Frame-viewing tools get a separate timeout: projects with user cards must wait for the isolated
