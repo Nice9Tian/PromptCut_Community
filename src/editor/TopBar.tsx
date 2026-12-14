@@ -1024,8 +1024,8 @@ export function TopBar({ hidden = false }: { hidden?: boolean } = {}) {
 
       {/* Project settings dialog */}
       <SkinDialog open={skinOpen} onClose={() => setSkinOpen(false)} />
-      {/* On the online page SKILL is grayed out (ModeSwitch), so the dialog cannot be opened */}
-      {ONLINE_BUILD ? null : <SkillDialog open={skillOpen} onClose={() => setSkillOpen(false)} />}
+      {/* On the online page and in embed mode SKILL is unavailable (ModeSwitch is grayed out or hidden), so the dialog cannot be opened */}
+      {ONLINE_BUILD || isEmbedMode() || !skillOpen ? null : <SkillDialog open={skillOpen} onClose={() => setSkillOpen(false)} />}
       {/* Like the menu item at line 754, this needs !ONLINE_BUILD: if it is missed, LanOpenDialog goes
    into the online output together with its /api/lan-open */}
       {!ONLINE_BUILD && lanOpen && <LanOpenDialog onClose={() => setLanOpen(false)} />}
