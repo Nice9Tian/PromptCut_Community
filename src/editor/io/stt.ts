@@ -44,7 +44,10 @@ export interface SttEvent {
 }
 
 export interface SttStatus {
-  python?: string;
+  ok?: boolean;
+  ready?: boolean;
+  python?: string | null;
+  reason?: string;
   engines: {
     "faster-whisper": SttEngineStatus;
     whisper: SttEngineStatus;
