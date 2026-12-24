@@ -35,6 +35,8 @@ import { lanOpenPlugin } from "./server/vite-plugin-lan-open";
 import { onlineCatalogPlugin } from "./server/online-catalog.mjs";
 import { watchIgnored, DEP_SCAN_ENTRIES } from "./server/vite-scan-ignore.mjs";
 import { stageEntryHtml, STAGE_ENTRY_FILE } from "./server/stage-entry.mjs";
+import { createFrameAncestorsMiddleware } from "./server/embed-csp.mjs";
+import { buildFrameAncestorsCsp, parseEmbedOrigins } from "./src/editor/embedOrigin";
 import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -93,13 +95,37 @@ const fsDeny = [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/out/cookies/*
  */
 const REACT_REFRESH_EXCLUDE = [/\/node_modules\//, /\/src\/cards\//, /\/src\/parts\//];
 
+const allowedHostsEnv = (process.env.PROMPTCUT_ALLOWED_HOSTS || "").trim();
+const allowedHostsOption =
+  allowedHostsEnv === "1" || allowedHostsEnv === "true"
+    ? true
+    : allowedHostsEnv
+      ? allowedHostsEnv.split(",").map((s) => s.trim()).filter(Boolean)
+      : undefined;
+
+const embedOrigins = parseEmbedOrigins(process.env.PROMPTCUT_EMBED_ORIGINS);
+const embedFrameAncestorsPlugin = (): Plugin => {
+  const cspValue = buildFrameAncestorsCsp(embedOrigins);
+  return {
+    name: "promptcut-embed-frame-ancestors",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use(createFrameAncestorsMiddleware(cspValue));
+    },
+  };
+};
+
 const desktopConfig: UserConfig = {
+  ...(process.env.PROMPTCUT_BASE ? { base: process.env.PROMPTCUT_BASE } : {}),
   // Dependency pre-bundling cache defaults to node_modules/.vite in the checkout directory; when the
   // checkout directory is read-only (the host's render service runs as non-root, while the release
   // directory belongs to root), PROMPTCUT_VITE_CACHE_DIR points to a writable location
   // (`server/hosted-render/main.mjs` sets it to vite-cache under the render data directory). When
   // unset, behaves the same as before
   ...(process.env.PROMPTCUT_VITE_CACHE_DIR ? { cacheDir: `${process.env.PROMPTCUT_VITE_CACHE_DIR}/editor` } : {}),
+  define: {
+    __PC_EMBED_ORIGINS__: JSON.stringify(embedOrigins),
+  },
   // Gates must come **before** all API plugins: middleware registers in configureServer call order;
   // placing them after is equivalent to not having them.
   //   apiGuardPlugin: same-origin check for /api/**, active on any dev server.
@@ -107,11 +133,12 @@ const desktopConfig: UserConfig = {
   // docservicePlugin (local document service) is always registered.
   // hostedGatePlugin is only active in host render service worker processes (page request gate,
   // `server/hosted-render/vite-gate.mjs`), empty elsewhere; it must precede all APIs
-  plugins: [localePlugin(), cloudSeamsPlugin(), hostedGatePlugin(), lanHostPlugin(), apiGuardPlugin(), stagePortsPlugin(), react({ exclude: REACT_REFRESH_EXCLUDE }), tailwindcss(), exportPlugin(), exportsListPlugin(), mirrorPlugin(), costsPlugin(), framesPlugin(), vitePluginAi(), sttPlugin(), shotsPlugin(), trackPlugin(), subjectPlugin(), mediaPlugin(), chatsPlugin(), vitePluginCards(), rawEolPlugin(), projectsPlugin(), visionPlugin(), skillPlugin(), skillStatePlugin(), collectPlugin(), webPlugin(), prerenderPlugin(), voicePlugin(), audioPlugin(), docservicePlugin(), lanOpenPlugin()],
+  plugins: [localePlugin(), cloudSeamsPlugin(), embedFrameAncestorsPlugin(), hostedGatePlugin(), lanHostPlugin(), apiGuardPlugin(), ...(process.env.PROMPTCUT_NO_STAGE_PORTS === "1" ? [] : [stagePortsPlugin()]), react({ exclude: REACT_REFRESH_EXCLUDE }), tailwindcss(), exportPlugin(), exportsListPlugin(), mirrorPlugin(), costsPlugin(), framesPlugin(), vitePluginAi(), sttPlugin(), shotsPlugin(), trackPlugin(), subjectPlugin(), mediaPlugin(), chatsPlugin(), vitePluginCards(), rawEolPlugin(), projectsPlugin(), visionPlugin(), skillPlugin(), skillStatePlugin(), collectPlugin(), webPlugin(), prerenderPlugin(), voicePlugin(), audioPlugin(), docservicePlugin(), lanOpenPlugin()],
   // Dependency scanning entry points only look for real pages: default `**/*.html` reads thousands
   // of snapshot .html files under out/frame-library as entries (`server/vite-scan-ignore.mjs`)
   optimizeDeps: { entries: DEP_SCAN_ENTRIES },
   server: {
+        ...(allowedHostsOption !== undefined ? { allowedHosts: allowedHostsOption } : {}),
         fs: { deny: fsDeny },
         watch: {
           /*
@@ -260,6 +287,7 @@ const onlineConfig = async (): Promise<UserConfig> => {
     define: {
       "import.meta.env.VITE_PC_ONLINE": JSON.stringify("1"), __PC_CODE_VERSION__: JSON.stringify(codeVersion),
       __PC_STREAM_CODES__: JSON.stringify(streamCodes),
+      __PC_EMBED_ORIGINS__: JSON.stringify([]),
       // Transpiler and Tailwind versions in the online card runtime version
       // (`src/online/cardRuntime/version.ts`): use the versions actually installed
       __PC_CARD_RUNTIME_DEPS__: JSON.stringify(cardRuntimeDeps()),

@@ -65,10 +65,36 @@ test('Chat attachment upload is a raw byte body and must be allowed through when
 test('The raw-body routes for media upload, export media and speech-to-text upload are also allowed through', async () => {
   const fn = handlerOf();
   // Transcription was caught in diagnostic report: transcribe_media asset upload got 403, failing to start transcription altogether
-  for (const url of ['/api/media/upload/a.mp4', '/api/export/media/x', '/api/stt/upload/job1/a.mp4', '/api/export/audio-mix/test1']) {
+  for (const url of [
+    '/api/media/upload/a.mp4',
+    '/api/export/media/x',
+    '/api/stt/upload/job1/a.mp4',
+    '/api/export/audio-mix/test1',
+    '/api/prerender/proxy/api/export/media/x',
+    '/api/prerender/proxy/api/export/audio-mix/test1',
+  ]) {
     const r = await pass(fn, { url, headers: { ...SAME, 'content-type': 'application/octet-stream' } });
     assert.equal(r, 'next', url);
   }
+});
+
+test('Prerender proxy raw-body routes still reject cross-origin requests, and non-raw proxy routes reject non-JSON bodies', async () => {
+  const fn = handlerOf();
+  for (const url of ['/api/prerender/proxy/api/export/media/x', '/api/prerender/proxy/api/export/audio-mix/test1']) {
+    const cross = await pass(fn, {
+      url,
+      headers: { origin: 'https://evil.example', host: '127.0.0.1:5190', 'content-type': 'application/octet-stream' },
+    });
+    assert.notEqual(cross, 'next', url);
+    assert.equal(cross.status, 403, url);
+  }
+  const nonRaw = await pass(fn, {
+    url: '/api/prerender/proxy/api/frames/render',
+    headers: { ...SAME, 'content-type': 'text/plain' },
+  });
+  assert.notEqual(nonRaw, 'next');
+  assert.equal(nonRaw.status, 403);
+  assert.match(nonRaw.body.error, /application\/json/);
 });
 
 test('A regular endpoint with a non-JSON body must be rejected: this is the check that blocks CSRF simple requests', async () => {

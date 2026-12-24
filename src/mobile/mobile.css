@@ -134,9 +134,40 @@
 
 /* Mini timeline */
 .pcm .pane-default { flex: none; display: flex; flex-direction: column; }
-.pcm .mainhead { flex: none; display: flex; align-items: baseline; justify-content: space-between; padding: 8px 14px 0; }
-.pcm .mainhead b { font-size: var(--fs-l); }
-.pcm .mainhead span { font-size: var(--fs-m); color: var(--text); font-variant-numeric: tabular-nums; }
+.pcm .mainhead { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 14px 0; }
+.pcm .mainhead b { font-size: var(--fs-l); white-space: nowrap; }
+.pcm .mainhead span { font-size: var(--fs-m); color: var(--dim); font-variant-numeric: tabular-nums; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pcm .pcm-mode-switch { flex: none; display: inline-flex; align-items: center; padding: 2px; border-radius: var(--r-pill); background: var(--panel2); border: 1px solid var(--line); }
+.pcm .pcm-mode-switch button { height: 24px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-s); color: var(--dim); white-space: nowrap; }
+.pcm .pcm-mode-switch button.on { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+
+/* Embed mode theme sync: map .pcm tokens to active --ui-* skin (studio-dark / studio-light) */
+[data-pc-embed="1"] .pcm {
+  --bg: var(--ui-bg, #111016);
+  --bg-page: var(--ui-bg, #111016);
+  --panel: var(--ui-bg-2, #1B1A21);
+  --panel2: var(--ui-panel, #23222A);
+  --line: var(--ui-border, #2A2932);
+  --text: var(--ui-fg, #F2F1F6);
+  --dim: var(--ui-fg-muted, #A6A4B2);
+  --accent: var(--ui-accent, #00DBDB);
+  --on-accent: var(--ui-accent-fg, #04222a);
+  --accent-dim: var(--ui-accent-soft, rgba(0, 219, 219, 0.14));
+  --accent-deep: color-mix(in srgb, var(--accent) 26%, var(--bg));
+  --accent-deeper: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  --accent-edge: color-mix(in srgb, var(--accent) 45%, var(--bg));
+  --sb-thumb: var(--ui-scroll-thumb, #3A3944);
+  --sb-thumb-hover: var(--ui-scroll-thumb-hover, #A6A4B2);
+}
+[data-pc-embed="1"][data-skin-mode="light"] .pcm {
+  --hair: rgba(0, 0, 0, 0.06);
+  --edge: rgba(0, 0, 0, 0.14);
+  --haze: rgba(0, 0, 0, 0.20);
+  --haze-strong: rgba(0, 0, 0, 0.35);
+  --scrim: rgba(20, 22, 24, 0.35);
+  --scrim-light: rgba(20, 22, 24, 0.18);
+  --accent-soft: #0b5d66;
+}
 .pcm .mainstrip { flex: none; position: relative; }
 /*
  * touch-action changed from none to pan-x (user report, 2026-10-24: "the mobile app's Classic mode mini timeline can't be scrolled with the touchscreen").

@@ -17,6 +17,16 @@ export function readySegmentRanges(manifest) {
   return mergeRanges(Object.keys(manifest?.segments ?? {}).map(Number).filter(Number.isInteger));
 }
 
+/** Full-density (stride === 1) ready segment numbers in the manifest */
+export function denseSegmentRanges(manifest) {
+  const dense = [];
+  for (const [k, seg] of Object.entries(manifest?.segments ?? {})) {
+    const n = Number(k);
+    if (Number.isInteger(n) && !(Number(seg?.stride) > 1)) dense.push(n);
+  }
+  return mergeRanges(dense);
+}
+
 export class StreamStore {
   constructor(root, { ownership = null, projectAccess = null, io = fs } = {}) {
     this.ownership = ownership; this.projectAccess = projectAccess;
