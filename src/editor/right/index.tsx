@@ -14,7 +14,7 @@ import { editorApi } from "../../mcp/api";
 /** Compile-time constant of the online build; for how it is written and why, see "Online build pruning" in `src/online/pageFlag.ts` */
 const ONLINE_BUILD = typeof import.meta.env !== "undefined" && import.meta.env.VITE_PC_ONLINE === "1";
 
-export function RightPanel() {
+export function RightPanel({ hideUi = false }: { hideUi?: boolean }) {
   const [mcpConnected, setMcpConnected] = useState(false);
 
   useEffect(() => {
@@ -33,10 +33,12 @@ export function RightPanel() {
 
   return (
     <>
-      <div className="pc-right" data-pc="right">
-        <DockHost side="right" />
-        <RailBar side="right" />
-      </div>
+      {!hideUi && (
+        <div className="pc-right" data-pc="right">
+          <DockHost side="right" />
+          <RailBar side="right" />
+        </div>
+      )}
       {/*
         All pages (five sections, script page, each AiPanel) are rendered once here, portaled into their
         respective fixed nodes; hosts on both sides only move DOM nodes. RightPanel always occupies the
@@ -45,7 +47,7 @@ export function RightPanel() {
         runs first and registers first; when page content layout effects run, nodes are already mounted in
         the document.
       */}
-      <DockPages mcpConnected={mcpConnected} />
+      <DockPages mcpConnected={mcpConnected} hideAi={hideUi} />
       {/*
         The three popovers below cannot be opened in online pages (their entry points online are disabled
         or absent: web collection, voiceover settings, Agent browser handoff); they are not mounted in

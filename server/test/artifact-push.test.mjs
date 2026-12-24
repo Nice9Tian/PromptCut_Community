@@ -584,7 +584,16 @@ const GOLDEN = {
           0,
           1
         ]
-      ]
+      ],
+      // Timeline prerender view: StreamProducer.publish now stages denseRanges and lastSegment
+      // alongside ranges so sessions claiming a stream immediately know full-fps segment coverage.
+      denseRanges: [
+        [
+          0,
+          1
+        ]
+      ],
+      lastSegment: 1
     }
   ],
   files: {
