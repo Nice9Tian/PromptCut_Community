@@ -33,6 +33,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createAssetClient } from '../../asset-store/client.mjs';
+import { extractGuideSection } from '../../prompt-tiers.mjs';
 import { createSlot, createSoundTools, newSoundState } from './hosted-sound.mjs';
 import { createAudioTools } from './hosted-audio.mjs';
 import { createCardAudioTools, newCardAudioState } from './hosted-card-audio.mjs';
@@ -725,10 +726,15 @@ export function createHostedTools({
       await refreshCards(true);
     }
 
-    async function cardGuide() {
+    async function cardGuide(args) {
       const lib = await cardLib();
       const guide = fs.readFileSync(path.join(SERVER_DIR, 'card-authoring-guide.md'), 'utf8');
-      return `${guide}\n${lib.renderCatalog()}`;
+      try {
+        return extractGuideSection(guide, args?.section, lib.renderCatalog());
+      } catch (e) {
+        if (e?.status === 400) throw new HostedToolError(e.message);
+        throw e;
+      }
     }
 
     async function getCardSource(args) {

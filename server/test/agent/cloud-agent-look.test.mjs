@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ownerKeyOf } from '../../agent/service/create-agent-service.mjs';
+import { RUN_CREATIVITY, normalizeRunOptions } from '../../agent/service/model-config.mjs';
 import {
   CLOUD_TOOL_PLAN, CLOUD_OPEN_TOOLS, CLOUD_OPEN_TOOLS_NO_LOOK, CLOUD_LOOK_TOOLS, CLOUD_SYSTEM_NOTE, cloudSystemNote, cloudLookResult, lookUnavailable, checkCloudTool,
 } from '../../agent/service/cloud-tools.mjs';
@@ -301,4 +302,30 @@ test('RS18-local.1~10 Cloud Agent frame output four-level priority (desktop app 
     request: { path: '/api/vision/snapshot', body: { t: 1 } },
   });
   assert.equal(res10.source, FRAME_SOURCE_LEVELS.BROWSER_MOBILE, 'Mobile browser is the fallback when the cloud is also unavailable');
+});
+
+test('CA-LOOK-05 hosted run options accept xhigh/max creativity and mirrored see_frames forwards explicit quality', { timeout: 180_000 }, async (t) => {
+  assert.deepEqual([...RUN_CREATIVITY], ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(normalizeRunOptions({ creativity: 'xhigh' }), { creativity: 'xhigh' });
+  assert.deepEqual(normalizeRunOptions({ creativity: 'max' }), { creativity: 'max' });
+  assert.equal(normalizeRunOptions({ creativity: 'ultra' }), undefined);
+
+  const look = fakeLook();
+  const kit = await startKit(t, { extra: { look } });
+  await kit.doc.seed(project('p-a', 'A'));
+
+  await kit.service.send(alice, 'c-quality', { prompt: script([
+    { tool: 'see_frames', input: { source: 'timeline', t: 1 } },
+    { tool: 'see_frames', input: { source: 'timeline', t: 2, quality: 'full' } },
+    { tool: 'see_frames', input: { source: 'timeline', t: 3, quality: 'bad' } },
+    { say: 'Quality checked' },
+  ]) });
+  const events = await kit.finished(alice, 'c-quality');
+  const toolResults = events.filter((e) => e.type === 'tool_result');
+  assert.deepEqual(toolResults.map((e) => [e.name, e.ok]), [['see_frames', true], ['see_frames', true], ['see_frames', false]]);
+  const snaps = look.calls.filter((c) => c.path === '/api/vision/snapshot');
+  assert.equal(snaps.length, 2, 'invalid quality must fail before calling render service');
+  assert.equal('quality' in snaps[0].body, false, 'omitted quality leaves request body untouched');
+  assert.equal(snaps[1].body.quality, 'full');
+  assert.match(JSON.parse(toolResults[2].summary).error, /quality must be "preview" or "full"/);
 });
