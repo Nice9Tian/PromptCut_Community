@@ -27,6 +27,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -42,6 +43,7 @@ import {
   importsOf,
   inComment,
   isCloud,
+  isPublicPath,
   isTest,
   listCodeFiles,
   listPublicFiles,
@@ -390,4 +392,133 @@ test('G7 public probes must not use anything under cloud/ (mentions in comments 
     }
   }
   assert.deepEqual(hits, [], 'These public probes use closed-source things:' + String.fromCharCode(10) + hits.join(String.fromCharCode(10)));
+});
+
+test('G8 archive, report, and stray log/screenshot artifacts must not land in the public tree', () => {
+  const cloudDir = process.env.PROMPTCUT_CLOUD_DIR
+    ? path.resolve(process.env.PROMPTCUT_CLOUD_DIR)
+    : path.join(ROOT, 'cloud');
+  const hasCloud = fs.existsSync(cloudDir);
+
+  if (!hasCloud) {
+    const tracked = execFileSync('git', ['ls-files'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const nonPublic = tracked.filter((rel) => !isPublicPath(rel));
+    assert.deepEqual(
+      nonPublic,
+      [],
+      'Tracked files outside isPublicPath() must not exist in the public repository:' +
+        String.fromCharCode(10) +
+        nonPublic.join(String.fromCharCode(10)),
+    );
+  }
+
+  const stray = [];
+  for (const rel of listPublicFiles(ROOT)) {
+    if (
+      /\.log$/i.test(rel) ||
+      /(^|\/)[^/]*_test\.png$/i.test(rel) ||
+      /^(?:archive|docs\/archive|docs\/reports)\//.test(rel)
+    ) {
+      stray.push(rel);
+    }
+  }
+  assert.deepEqual(
+    stray,
+    [],
+    'Archive, report, log, or ad-hoc test screenshot artifacts must not land in the public tree:' +
+      String.fromCharCode(10) +
+      stray.join(String.fromCharCode(10)),
+  );
+});
+
+test('G9 public tree must not contain oversized (>500 KiB) binary files outside designated asset directories', () => {
+  const MAX_BYTES = 500 * 1024;
+  const BINARY_ASSET_DIRS = ['src/start/art/'];
+  const TEXT_EXT = new Set([
+    '.ts', '.tsx', '.mjs', '.cjs', '.js', '.json', '.md', '.css', '.html', '.svg',
+    '.txt', '.yml', '.yaml', '.rs', '.toml', '.py', '.sh', '.cmd', '.bat', '.ps1',
+  ]);
+
+  const offenders = [];
+  const probeBuf = Buffer.alloc(8192);
+  for (const rel of listPublicFiles(ROOT)) {
+    const full = path.join(ROOT, rel);
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size <= MAX_BYTES) continue;
+
+    let isBinary = !TEXT_EXT.has(path.extname(rel).toLowerCase());
+    if (!isBinary) {
+      const fd = fs.openSync(full, 'r');
+      try {
+        const read = fs.readSync(fd, probeBuf, 0, probeBuf.length, 0);
+        isBinary = probeBuf.subarray(0, read).includes(0x00);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    if (isBinary && !BINARY_ASSET_DIRS.some((d) => rel.startsWith(d))) {
+      offenders.push(`${rel} (${stat.size} bytes)`);
+    }
+  }
+
+  assert.deepEqual(
+    offenders,
+    [],
+    'Oversized (>500 KiB) binary files outside designated asset directories must not be committed:' +
+      String.fromCharCode(10) +
+      offenders.join(String.fromCharCode(10)),
+  );
+});
+
+test('G10 every public file under scripts/probes/ must be indexed once in scripts/probes/README.md', () => {
+  const readmePath = path.join(ROOT, 'scripts', 'probes', 'README.md');
+  assert.ok(fs.existsSync(readmePath), 'scripts/probes/README.md must exist');
+  const readme = fs.readFileSync(readmePath, 'utf8');
+
+  const rowRe = /^\| `([^`]+)` \|/gm;
+  const listed = [];
+  const seen = new Set();
+  const duplicates = [];
+  for (const m of readme.matchAll(rowRe)) {
+    const entry = m[1];
+    if (seen.has(entry)) duplicates.push(entry);
+    seen.add(entry);
+    listed.push(entry);
+  }
+  assert.deepEqual(
+    duplicates,
+    [],
+    'Duplicate probe entries in scripts/probes/README.md:' +
+      String.fromCharCode(10) +
+      duplicates.join(String.fromCharCode(10)),
+  );
+
+  const actual = listPublicFiles(ROOT)
+    .filter((rel) => rel.startsWith('scripts/probes/') && rel !== 'scripts/probes/README.md')
+    .map((rel) => rel.slice('scripts/probes/'.length))
+    .sort();
+  const listedSorted = [...listed].sort();
+
+  const actualSet = new Set(actual);
+  const unlisted = actual.filter((f) => !seen.has(f));
+  const stale = listedSorted.filter((f) => !actualSet.has(f));
+
+  assert.deepEqual(
+    { unlisted, stale },
+    { unlisted: [], stale: [] },
+    'scripts/probes/README.md must index every public file under scripts/probes/ exactly once',
+  );
+  assert.deepEqual(listedSorted, actual);
 });
