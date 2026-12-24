@@ -31,7 +31,7 @@ import { clipsPlanTaskOf, browserCardsOf as serverBrowserCardsOf, browserCardsSi
 import { createLocalNode } from "../../server/render-node/local-node.mjs";
 import { describeCardEnvironment, describeEnvironment, resultKeyOf } from "../../server/render-node/fingerprint.mjs";
 import { layerMapOf, splitCandidatesOf } from "../../server/artifact-transfer.mjs";
-import { createDocQueueRig, memberPrincipal, ENV } from "../../server/test/m7-kit.mjs";
+import { createDocQueueRig, memberPrincipal, ENV } from "../../server/test/_helpers/m7-kit.mjs";
 
 const flush = async (n = 30) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");

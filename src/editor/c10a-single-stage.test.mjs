@@ -4,7 +4,7 @@
  * same-origin single-stage A renders as live variant... A is the visible stage, there is no B").
  * Run: node --experimental-test-module-mocks --test src/editor/c10a-single-stage.test.mjs
  *
- * Hypothesis K7 (`server/test/c10a-kit.mjs`): `src/editor/previewMode.ts` still decides how many stages
+ * Hypothesis K7 (`server/test/_helpers/c10a-kit.mjs`): `src/editor/previewMode.ts` still decides how many stages
  * to open and what stage URLs carry:
  *   `dualStage()` is always false during `ONLINE` (even if a stage port table is on the page);
  *   `stageSrc('A')` is a same-origin URL with `preview=stage` ("equivalent to the `&preview=stage`
@@ -16,7 +16,7 @@
 import { srcUrl } from "../testing/registerTs.mjs";
 import { test, mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { exists, skipIf, TIER_FILE } from "../../server/test/c10a-kit.mjs";
+import { exists, skipIf, TIER_FILE } from "../../server/test/_helpers/c10a-kit.mjs";
 import { resetOnlineStagesForTest } from "../online/stageOrigins.ts";
 import { initTier, resetTierForTest } from "../online/onlineTier.ts";
 

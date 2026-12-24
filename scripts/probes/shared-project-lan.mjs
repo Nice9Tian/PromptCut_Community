@@ -239,7 +239,7 @@ async function runCreator(argv) {
     selfDiscoverMs: null, published: 0, completed: 0, duplicateDone: 0, member: null, goneAfterDelete: null, fails };
 
   const [{ selectInterfaces, discoverLan }, { createSharedProject }, { deriveKey, adminProof }, { createAssetClient }, { snapshotTaskInput }] = await Promise.all([
-    mod('server/lan/discovery.mjs'), mod('server/auth/route.mjs'), mod('server/auth/client.mjs'), mod('server/asset-store/client.mjs'), mod('server/test/fake-ws-kit.mjs'),
+    mod('server/lan/discovery.mjs'), mod('server/auth/route.mjs'), mod('server/auth/client.mjs'), mod('server/asset-store/client.mjs'), mod('server/test/_helpers/fake-ws-kit.mjs'),
   ]);
 
   await fs.rm(path.join(state, 'lan-member.json'), { force: true });
@@ -401,7 +401,7 @@ async function runMember(argv) {
 
   const [{ discoverLan }, { findSharedProject, pickRoute, wsBaseOf }, { buildAuthProtocols }, { createDocEndpoint }, { createLocalNode }, { createArtifactSink }, { createSleepExecutor }] = await Promise.all([
     mod('server/lan/discovery.mjs'), mod('server/auth/route.mjs'), mod('server/auth/client.mjs'), mod('server/render-node/session-link.mjs'),
-    mod('server/render-node/local-node.mjs'), mod('server/test/fake-artifact-sink.mjs'), mod('server/test/fake-ws-kit.mjs'),
+    mod('server/render-node/local-node.mjs'), mod('server/test/_helpers/fake-artifact-sink.mjs'), mod('server/test/_helpers/fake-ws-kit.mjs'),
   ]);
 
   const deviceId = `lan-member-${randomBytes(6).toString('hex')}`;

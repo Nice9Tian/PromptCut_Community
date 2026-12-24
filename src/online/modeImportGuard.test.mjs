@@ -77,11 +77,11 @@ const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =
 
 const testFiles = [
   ...walk(path.join(ROOT, "src")).filter((f) => f.endsWith(".test.mjs")),
-  ...fs.readdirSync(path.join(ROOT, "server", "test")).filter((f) => f.endsWith(".test.mjs")).map((f) => path.join(ROOT, "server", "test", f)),
+  ...walk(path.join(ROOT, "server", "test")).filter((f) => f.endsWith(".test.mjs")),
   // After A3, the closed-source parts live under cloud/ (this directory does not exist in the public
   // repository); this check originally guarded them, and must continue guarding them after the move
   ...(fs.existsSync(path.join(ROOT, "cloud", "src")) ? walk(path.join(ROOT, "cloud", "src")).filter((f) => f.endsWith(".test.mjs")) : []),
-  ...(fs.existsSync(path.join(ROOT, "cloud", "server", "test")) ? fs.readdirSync(path.join(ROOT, "cloud", "server", "test")).filter((f) => f.endsWith(".test.mjs")).map((f) => path.join(ROOT, "cloud", "server", "test", f)) : []),
+  ...(fs.existsSync(path.join(ROOT, "cloud", "server", "test")) ? walk(path.join(ROOT, "cloud", "server", "test")).filter((f) => f.endsWith(".test.mjs")) : []),
 ];
 
 const textCache = new Map();

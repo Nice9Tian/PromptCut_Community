@@ -39,12 +39,13 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'promptcut-test-'));
  * `server/test/community-ownership.mjs`.
  */
 function defaultGlobs() {
-  const base = ['server/test/*.test.mjs', 'src/**/*.test.mjs', 'tools/report-worker/*.test.mjs'];
+  const base = ['server/test/**/*.test.mjs', 'src/**/*.test.mjs'];
+  if (fs.existsSync(path.join(root, 'tools/report-worker'))) base.push('tools/report-worker/*.test.mjs');
   const envDir = process.env.PROMPTCUT_CLOUD_DIR?.trim();
   const cloudDir = envDir ? path.resolve(envDir) : path.join(root, 'cloud');
   if (!fs.existsSync(cloudDir)) return base;
   const rel = path.relative(root, cloudDir).split(path.sep).join('/') || '.';
-  return [...base, `${rel}/server/test/*.test.mjs`, `${rel}/src/**/*.test.mjs`];
+  return [...base, `${rel}/server/test/**/*.test.mjs`, `${rel}/src/**/*.test.mjs`];
 }
 
 const files = process.argv.length > 2 ? process.argv.slice(2) : defaultGlobs();
