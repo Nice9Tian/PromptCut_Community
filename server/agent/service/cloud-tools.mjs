@@ -62,10 +62,12 @@ const NEED_LOGIN = 'A site\'s login state can only stay on the user\'s own machi
 
 /** Tool name → { mode, why? }. Listed by `server/tools/` groups, 128 tools */
 export const CLOUD_TOOL_PLAN = Object.freeze({
-  // project(7)
+  // project(9)
   get_project: { mode: R }, list_media: { mode: R }, set_project_meta: { mode: R }, set_theme: { mode: R }, list_media_effects: { mode: R },
   get_selection: { mode: I, what: 'the page selection', page: true },
   import_media: { mode: H },
+  export_video: { mode: P, why: 'Exporting a finished video requires the local export pipeline and is not wired up on the cloud node yet' },
+  get_export_status: { mode: P, why: 'Checking local video export jobs requires the local export pipeline and is not wired up on the cloud node yet' },
   // clips(8)
   add_clip: { mode: R }, update_clip: { mode: R }, remove_clip: { mode: R }, duplicate_clip: { mode: R }, split_clip: { mode: R },
   get_clip: { mode: R }, set_clip: { mode: R }, set_emphasis: { mode: R },
