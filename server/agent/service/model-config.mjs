@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openKey, sealKey, sealedKind } from '../../runners/config-crypt.mjs';
 export const RUN_EFFORTS = Object.freeze(['low', 'medium', 'high']);
-export const RUN_CREATIVITY = Object.freeze(['low', 'medium', 'high']);
+export const RUN_CREATIVITY = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 const RUN_OPTION_KEYS = ['model', 'effort', 'creativity'];
 export const RUN_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
 
