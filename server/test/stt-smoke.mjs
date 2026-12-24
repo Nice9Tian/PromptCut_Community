@@ -95,6 +95,9 @@ async function partA() {
   if (!statusRes.ok) fail(`/api/stt/status returned ${statusRes.status}: ${await statusRes.text()}`);
   const status = await statusRes.json();
   console.log("status:", JSON.stringify(status));
+  if (!status.python) {
+    fail(`/api/stt/status reported Python unavailable: ${status.reason ?? "missing python"} (built-in Python is not ready; you can run the fake interpreter with PROMPTCUT_PYTHON=server/test/fake-python.cmd)`);
+  }
   if (!status.engines) fail("status is missing the engines field");
 
   // 2. install(SSE): skip if already installed to avoid running real pip install under real interpreter
