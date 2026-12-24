@@ -7,6 +7,12 @@ import { effectiveActive, isSectionItem, SECTION_IDS, type SectionId } from "./d
 import { activateRailItem, getRailLayout, subscribeRailLayout } from "./dock/railStore";
 import type { EmbedDraftBridge } from "./embedDraftBridge";
 import {
+  isAllowedParentOrigin,
+  normalizeHttpOrigin,
+  parseEmbedOrigins,
+  resolveParentTargetOrigin,
+} from "./embedOrigin";
+import {
   embedHideHeader,
   embedHideRail,
   embedRailSide,
@@ -18,7 +24,17 @@ import {
   queryParams,
 } from "./embedQuery";
 
+declare const __PC_EMBED_ORIGINS__: readonly string[] | undefined;
+
 const ONLINE_BUILD = typeof import.meta.env !== "undefined" && import.meta.env.VITE_PC_ONLINE === "1";
+
+let activeParentOrigin: string | null = null;
+
+function configuredEmbedOrigins(): string[] {
+  if (ONLINE_BUILD) return [];
+  const raw = typeof __PC_EMBED_ORIGINS__ !== "undefined" ? __PC_EMBED_ORIGINS__ : [];
+  return parseEmbedOrigins(raw);
+}
 
 export {
   embedHideHeader,
@@ -151,9 +167,11 @@ const COMMAND_MAP: Record<string, string> = {
 
 function postToParent(payload: Record<string, unknown>): void {
   try {
-    if (typeof window !== "undefined" && window.parent && window.parent !== window) {
-      window.parent.postMessage(payload, "*");
-    }
+    if (typeof window === "undefined" || !window.parent || window.parent === window) return;
+    const selfOrigin = typeof window.location !== "undefined" ? window.location.origin : null;
+    const targetOrigin = resolveParentTargetOrigin(activeParentOrigin, selfOrigin, configuredEmbedOrigins());
+    if (!targetOrigin) return;
+    window.parent.postMessage(payload, targetOrigin);
   } catch {
     // ignore cross-origin postMessage errors
   }
@@ -196,6 +214,7 @@ export function initEmbedBridge(): () => void {
   if (embedRailSide() === "right") document.documentElement.dataset.pcEmbedRail = "right";
   if (isHostChrome()) document.documentElement.dataset.pcHostChrome = "1";
 
+  activeParentOrigin = null;
   let disposed = false;
   let lastStateJson = "";
   const emitState = (force = false) => {
@@ -253,7 +272,10 @@ export function initEmbedBridge(): () => void {
   };
 
   const onMessage = (event: MessageEvent) => {
-    if (event.source !== window.parent) return;
+    if (!window.parent || window.parent === window || event.source !== window.parent) return;
+    const selfOrigin = typeof window.location !== "undefined" ? window.location.origin : null;
+    if (!isAllowedParentOrigin(event.origin, selfOrigin, configuredEmbedOrigins())) return;
+    activeParentOrigin = normalizeHttpOrigin(event.origin);
     const data = event.data;
     if (!data || typeof data !== "object") return;
     const msg = data as {
@@ -313,6 +335,7 @@ export function initEmbedBridge(): () => void {
 
   return () => {
     disposed = true;
+    activeParentOrigin = null;
     window.removeEventListener("message", onMessage);
     unsubProject();
     unsubRail();
