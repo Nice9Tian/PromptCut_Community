@@ -2,14 +2,14 @@
  * Shared cost records and desktop transcription on the page side (`sharedCosts.ts`; contract
  * `docs/plan/c10-contract.md` section 3). Test cases SC-01~SC-07.
  * Runs against real shared project assembly (hosted side and attestation handshake in
- * `server/test/auth-kit.mjs`); connection is the test's own WebSocket client, wrapping a layer of
+ * `server/test/_helpers/auth-kit.mjs`); connection is the test's own WebSocket client, wrapping a layer of
  * `request(msg) → response` in the shape of `docRequest`.
  * Run: node --test src/editor/sharedCosts.test.mjs
  */
 import { srcUrl } from "../testing/registerTs.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hostFor, createProject, join } from "../../server/test/auth-kit.mjs";
+import { hostFor, createProject, join } from "../../server/test/_helpers/auth-kit.mjs";
 import { describeEnvironment } from "../../server/render-node/fingerprint.mjs";
 import { costDeviceString } from "../render/costDevice.mjs";
 

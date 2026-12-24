@@ -8,7 +8,7 @@
 import { srcUrl } from "../testing/registerTs.mjs";
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { exists, skipIf, findApiGuard, repoUrl } from "../../server/test/c10a-kit.mjs";
+import { exists, skipIf, findApiGuard, repoUrl } from "../../server/test/_helpers/c10a-kit.mjs";
 
 let guard = null;
 if (exists("src/online/mode.ts")) {

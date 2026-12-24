@@ -128,8 +128,8 @@ const [{ createDocEndpoint, transportOf }, { watchServiceEndpoints }, { createLo
   import(new URL('../../server/render-node/session-link.mjs', here)),
   import(new URL('../../server/render-node/endpoint.mjs', here)),
   import(new URL('../../server/render-node/local-node.mjs', here)),
-  import(new URL('../../server/test/fake-artifact-sink.mjs', here)),
-  import(new URL('../../server/test/fake-ws-kit.mjs', here)),
+  import(new URL('../../server/test/_helpers/fake-artifact-sink.mjs', here)),
+  import(new URL('../../server/test/_helpers/fake-ws-kit.mjs', here)),
 ]);
 
 let transportOption = {};

@@ -9,7 +9,7 @@
  * AudioSpecificConfig), feeds them to the muxer, and verifies output with ffprobe / ffmpeg: readable,
  * frame count, duration, codec, keyframes, and decoded frames match the source stream frame by frame.
  *
- * For muxer name and calling conventions, see K5 in `server/test/c10a-kit.mjs`; skip the entire
+ * For muxer name and calling conventions, see K5 in `server/test/_helpers/c10a-kit.mjs`; skip the entire
  * suite when not found under `src/export/`.
  */
 import "../testing/registerTs.mjs";
@@ -19,7 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   skipIf, findMuxer, muxerBytes, fakeChunk, annexBToAvcc, adtsToRaw, run, ffprobeOf, tempDir, repoUrl,
-} from "../../server/test/c10a-kit.mjs";
+} from "../../server/test/_helpers/c10a-kit.mjs";
 
 const muxer = await findMuxer();
 if (muxer?.error) {

@@ -8,8 +8,8 @@ import os from "node:os";
 import fs from "node:fs";
 
 const { createMediaUploadQueue, CHUNK_SIZE, UPLOAD_BACKOFF_MS } = await import("./mediaUploadQueue.ts");
-const { createAssetHarness } = await import("../../server/test/fake-asset-service.mjs");
-const { recordingFetch } = await import("../../server/test/c66-kit.mjs");
+const { createAssetHarness } = await import("../../server/test/_helpers/fake-asset-service.mjs");
+const { recordingFetch } = await import("../../server/test/_helpers/c66-kit.mjs");
 
 const sha256Buf = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 const dummyHash = (seed) => sha256Buf(Buffer.from(seed, "utf8"));

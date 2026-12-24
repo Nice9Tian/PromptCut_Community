@@ -20,7 +20,7 @@
 import { srcUrl } from "../testing/registerTs.mjs";
 import { test, mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { exists, skipIf, TIER_FILE, singleStageSwapHost } from "../../server/test/c10a-kit.mjs";
+import { exists, skipIf, TIER_FILE, singleStageSwapHost } from "../../server/test/_helpers/c10a-kit.mjs";
 
 const missing = !exists(TIER_FILE);
 const skip = skipIf(missing, `${TIER_FILE} (the single-stage gate of stageSwap comes with it)`);
