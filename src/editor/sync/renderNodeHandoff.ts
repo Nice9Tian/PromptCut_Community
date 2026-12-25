@@ -194,10 +194,16 @@ export function renderNodeHandoffDiag() {
   return { bound: current ? { url: current.url, projectId: current.projectId, contentId: current.contentId } : null, sent, assetBase, counters: { ...counters }, lastAnswer };
 }
 
-/* HMR channel: the editor process asks for tickets through it. Only present in pages served by the dev server (the installed app is a dev server) */
+/* HMR channel: the editor process asks for tickets through it. Only present in pages served by the dev server (or standalone prod-server WS) */
 if (!ONLINE_BUILD && typeof window !== "undefined" && import.meta.hot) {
   import.meta.hot.on("pc:render-node", (d: Record<string, unknown>) => {
     if (d?.type === "ticket") void answerRenderNodeTicket(d);
+  });
+  (window as unknown as { __pcRenderNodeHandoff?: () => unknown }).__pcRenderNodeHandoff = renderNodeHandoffDiag;
+} else if (typeof window !== "undefined" && !ONLINE_BUILD && !(import.meta as any).env?.DEV && typeof window.addEventListener === "function") {
+  window.addEventListener("pc:ws-render-node", (ev: Event) => {
+    const d = (ev as CustomEvent<Record<string, unknown>>).detail;
+    if (d && typeof d === "object" && d.type === "ticket") void answerRenderNodeTicket(d);
   });
   (window as unknown as { __pcRenderNodeHandoff?: () => unknown }).__pcRenderNodeHandoff = renderNodeHandoffDiag;
 }
