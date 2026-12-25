@@ -7,13 +7,13 @@
  * page imports them directly; they have no .d.ts, so the shapes are declared here in place.
  */
 // @ts-expect-error .mjs without type declarations
-import * as clientMod from "../../../server/auth/client.mjs";
+import * as clientMod from "../../../shared/auth/client.mjs";
 // @ts-expect-error .mjs without type declarations
-import * as routeMod from "../../../server/auth/route.mjs";
+import * as routeMod from "../../../shared/auth/route.mjs";
 // @ts-expect-error .mjs without type declarations
-import * as hostedMod from "../../../server/auth/hosted-default.mjs";
+import * as hostedMod from "../../../shared/auth/hosted-default.mjs";
 // @ts-expect-error .mjs without type declarations
-import { PRODUCT } from "../../../server/auth/product.mjs";
+import { getProduct } from "../../../shared/auth/product-state.mjs";
 
 export type SharedMode = "free" | "restricted";
 export type Where = "lan" | "hosted";
@@ -126,6 +126,7 @@ export const client = clientMod as ClientApi;
 export const route = routeMod as RouteApi;
 export const hosted = hostedMod as HostedApi;
 
+const PRODUCT = getProduct();
 /** Where the collaboration panel of this version can put a project, set by the product declaration (`product.config.json`): the public edition only has LAN, the closed-source edition adds the cloud */
 export const collabTargets = (PRODUCT as { collab: { targets: Where[] } }).collab.targets;
 export const hostedTarget = collabTargets.includes("hosted");

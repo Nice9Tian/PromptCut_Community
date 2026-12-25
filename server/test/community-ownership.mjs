@@ -72,6 +72,8 @@ export const LAN_DIRS = Object.freeze([
 
 /** Individual files belonging to LAN (the containing directory itself is core) */
 export const LAN_FILES = Object.freeze([
+  'shared/lan-open.mjs',
+  'shared/lan-open.d.mts',
   'server/lan-open.mjs',
   'server/lan-open.d.mts',
   'server/vite-plugin-lan-open.ts',

@@ -178,7 +178,7 @@ import { getCard, unknownCardClipIds } from "../kernel/registry";
 import { sourceVersionsOf } from "./costIdentity";
 import { fontFingerprintOf } from "../render/fontFingerprint";
 // @ts-expect-error untyped .mjs (shared by browser and Node, uses only WebSocket and timers)
-import { createDocEndpoint as createDocEndpointUntyped } from "../../server/render-node/session-link.mjs";
+import { createDocEndpoint as createDocEndpointUntyped } from "../../shared/render-node/session-link.mjs";
 import { tr } from "../i18n/index.ts";
 
 /** How often to check eligibility and tick (claiming and renewal are throttled by the session itself at its own interval) */

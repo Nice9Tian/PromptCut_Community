@@ -60,10 +60,12 @@ test("the page's static dependency chain has no Node built-in modules (otherwise
   const bad = [];
   let visited = 0;
   let serverModules = 0;
+  let sharedModules = 0;
   while (queue.length) {
     const file = queue.shift();
     visited++;
     if (rel(file).startsWith("server/")) serverModules++;
+    if (rel(file).startsWith("shared/")) sharedModules++;
     let text;
     try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
     for (const spec of staticSpecs(text)) {
@@ -80,6 +82,7 @@ test("the page's static dependency chain has no Node built-in modules (otherwise
     }
   }
   assert.ok(visited > 100, `reached page modules: ${visited}`);
-  assert.ok(serverModules > 0, "the page does import modules under server/ (pure browser node, session layer), otherwise the gatekeeper test is meaningless");
+  assert.equal(serverModules, 0, "the page must not statically import any module under server/ (shared browser/server modules live under shared/)");
+  assert.ok(sharedModules > 0, "the page statically reaches modules under shared/, ensuring shared/ is covered by the Node built-in check");
   assert.deepEqual(bad, [], `Node built-in modules appear in the page's static dependency chain:\n${bad.join("\n")}`);
 });

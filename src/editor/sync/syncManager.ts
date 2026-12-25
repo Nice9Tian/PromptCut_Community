@@ -22,6 +22,10 @@
 import { useSyncExternalStore } from "react";
 import { bindStore, DocSync, type CommitSummary, type LocalBackup, type PausedInfo, type SyncNotice, type SyncStatus, type UndoResult, type Writer } from "../../store/docsync";
 import { actions, getState, subscribe, setProjectLoader } from "../../store/project";
+import { registerAgentSyncHooks } from "../../store/agentSyncBridge";
+import { bindAccountDeviceProvider } from "./accountCloudClient";
+import type { AdminError, MemberRow } from "./syncTypes";
+export type { AdminError, MemberRow };
 import { entitiesOf, entityOfPath, type PathOp } from "../../kernel/diffProject";
 import type { Project } from "../../kernel/project";
 import { isViewOnly, setProjectAccess } from "../io/viewOnly";
@@ -36,7 +40,7 @@ import { convertGoneProject, restoreOfflineEdits, type GoneProof } from "./cloud
 
 
 // @ts-expect-error Browser-safe service identity validation.
-import { serviceIdentity } from "../../../server/recovery/descriptor.mjs";
+import { serviceIdentity } from "../../../shared/recovery/descriptor.mjs";
 
 
 import { accountNameKey, clipOfEntity, entityLabel, rolledBackText, writerLabel, type DisplayNames, type Me } from "./labels";
@@ -165,18 +169,7 @@ export interface DeviceInfo {
   localEditor: boolean;
 }
 
-export interface MemberRow {
-  deviceId: string | null;
-  deviceName: string | null;
-  username: string;
-  displayName: string;
-  creator: boolean;
-  tags: { editing: boolean; rendering: boolean; agents: number };
-  /** The entry with `service: 'agent'` is the Cloud Agent that entered the project on behalf of this member */
-  conns: { role: string; conversation?: number | string; service?: string }[];
-  /** A service of the host (not a member): this row is shown by service name (`hostedServices.ts`), not counted in the member count, and has no kick button */
-  service?: string;
-}
+/** MemberRow lives in src/editor/sync/syncTypes.ts and is re-exported above. */
 
 export interface SharedInfo {
   projectId: string;
@@ -794,6 +787,8 @@ export function pageOpIdsSince(mark: number | null): string[] {
   if (!cur || mark === null) return [];
   return cur.link.ds.opIdsSince(mark);
 }
+
+registerAgentSyncHooks({ issueAgentTicket, pageOpMark, pageOpIdsSince });
 
 function bind(link: SyncLink, kind: "local" | "shared", docProjectId: string, url: string, accountClient: CloudAccountClient | null = null, mergeUser: string | null = kind === "local" ? "local" : null) {
   const account = accountClient !== null;
@@ -1911,6 +1906,8 @@ export async function ensureDevice(): Promise<DeviceInfo | null> {
   return device;
 }
 
+bindAccountDeviceProvider(ensureDevice);
+
 /**
  * Enter a shared project: fetch the challenge and connect with the proof; once connected, this page
  * switches to this project's space, and the project content follows the document service
@@ -2442,7 +2439,7 @@ export function leaveBlocked() {
 
 /* ---------------- Creator actions ---------------- */
 
-export type AdminError = "forbidden" | "rate-limited" | "bad-message" | "offline" | "other";
+/** AdminError lives in src/editor/sync/syncTypes.ts and is re-exported above. */
 
 /**
  * Do one creator operation (contract `auth-contract.md` section 7): on the same connection fetch the

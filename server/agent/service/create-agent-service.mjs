@@ -97,13 +97,8 @@ export const ALLOW_ALL_GATE = Object.freeze({
   release: () => {},
 });
 
-export class AgentServiceError extends Error {
-  constructor(code, message, status = 400) {
-    super(message);
-    this.code = code;
-    this.status = status;
-  }
-}
+import { AgentServiceError } from './errors.mjs';
+export { AgentServiceError };
 
 const sha = (text) => createHash('sha256').update(String(text), 'utf8').digest('hex').slice(0, 32);
 

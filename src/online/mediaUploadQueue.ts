@@ -42,7 +42,7 @@ import {
   remoteAssetTicketInfo,
   hasDocLink,
   docRequest,
-} from "../editor/media/assetTiers";
+} from "../render/remoteAssetState";
 import { onlinePage } from "./pageFlag";
 import { tr } from "../i18n/index.ts";
 

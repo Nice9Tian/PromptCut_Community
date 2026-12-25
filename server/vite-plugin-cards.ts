@@ -17,7 +17,7 @@ import {
 } from './card-overrides.mjs';
 import { createCardSync, isSyncablePath, sourceHash } from './card-sync.mjs';
 import { accountCardProtocols, accountDocUrlAllowed, cardSyncConnect } from './account-card-link.mjs';
-import { cardCodePreimage, localImportsOf, CARD_CODE_ID_HEX } from '../src/render/cardCodeIdentity.mjs';
+import { cardCodePreimage, localImportsOf, CARD_CODE_ID_HEX } from '../shared/render/cardCodeIdentity.mjs';
 // Sync file source gate: checkpoint stays in this file (cardOverridesLoader), passing all through
 // by default; injects strict review rules for hosted rendering when cloud build extension table
 // is present
@@ -42,7 +42,7 @@ const { checkSyncedSource, rejectedStub, hostedWorkerKind, normalizeBrowserCssIm
   }
 })();
 import { remotionStyleErrors } from './remotion-style-check.mjs';
-import { remotionLockSuffix } from '../src/online/cardRuntime/remotionLock.mjs';
+import { remotionLockSuffix } from '../shared/remotionLock.mjs';
 import { tr } from './i18n.mjs';
 
 /* ────────────────────────────────────────────────────────────────────

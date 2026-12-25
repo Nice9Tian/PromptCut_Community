@@ -125,11 +125,11 @@
 import { isStreamOrigin, STREAM_SEGMENT_FRAMES as SEGMENT_FRAMES_SHARED, streamSegmentFirstFrame, streamSegmentLastFrame } from "../render/streamSegments.mjs";
 import { streamBucketManifest, streamBucketRanges, streamLastSegmentOf } from "../render/streamBuckets.mjs";
 // @ts-expect-error Untyped .mjs (universal to browser and Node, pure logic)
-import { createNodeSession as createNodeSessionUntyped } from "../../server/render-node/session.mjs";
+import { createNodeSession as createNodeSessionUntyped } from "../../shared/render-node/session.mjs";
 // @ts-expect-error Untyped .mjs (pure functions)
-import { checkClaimable as checkClaimableUntyped } from "../../server/render-node/filter.mjs";
+import { checkClaimable as checkClaimableUntyped } from "../../shared/render-node/filter.mjs";
 // @ts-expect-error Untyped .mjs (isomorphic: execution rules for fine-grained tasks, shared between desktop and page, D11)
-import { createTaskRunner as createTaskRunnerUntyped, ABORTED as ABORTED_UNTYPED } from "../../server/render-node/task-runner.mjs";
+import { createTaskRunner as createTaskRunnerUntyped, ABORTED as ABORTED_UNTYPED } from "../../shared/render-node/task-runner.mjs";
 import { tr } from "../i18n/index.ts";
 
 /* ------------------------------------------------------------------ Node eligibility conditions */

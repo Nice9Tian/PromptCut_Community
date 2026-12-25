@@ -38,10 +38,6 @@ import { ONLINE } from "./mode";
 // is an empty stub, exporting nothing and registering nothing
 import "#promptcut-cloud-online";
 import { bootApiGuard, CODE_VERSION } from "./boot";
-// Cloud AI provider: must be registered before React renders. Replacing it midway changes the
-// number of hooks in the same component, causing React to throw immediately (this was how the LAN
-// probe crashed on 2026-10-28; see the file header of extensionsBrowser.ts for details)
-import { registerAiCloudProviderFromTable } from "../ai/extensionsBrowser";
 import { captureInviteFromLocation } from "./invite";
 import { markOnlinePage } from "./pageFlag";
 import { loadStageConfig } from "./stageOrigins";
@@ -59,7 +55,6 @@ if (ONLINE) markOnlinePage();
 // The `online` criterion cannot be omitted: if this guard is installed in desktop builds, the
 // desktop editor's own /api/* calls will be rejected
 bootApiGuard(ONLINE, { base: import.meta.env.BASE_URL });
-registerAiCloudProviderFromTable();
 // This line **does not include ONLINE**: joining via phone QR code scan in desktop app and LAN
 // editions also relies on it to read `#invite=` and clear the passphrase from the address bar
 captureInviteFromLocation();

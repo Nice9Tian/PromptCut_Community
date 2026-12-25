@@ -7,7 +7,7 @@
  * nginx response headers and local proxy). Pure function; called by the online build plugin in
  * `vite.config.ts`, verified by unit test `server/test/stage-policy-nginx.test.mjs`.
  */
-import { STAGE_CSP_META } from '../src/online/stagePolicy.mjs';
+import { STAGE_CSP_META } from '../shared/stagePolicy.mjs';
 
 export const STAGE_ENTRY_FILE = 'stage.html';
 
