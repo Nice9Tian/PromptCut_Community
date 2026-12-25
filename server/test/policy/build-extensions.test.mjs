@@ -9,6 +9,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -134,6 +135,50 @@ test('BEXT7 when the loader entry is copied to the system temp directory and eva
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('BEXT8 standalone imports of vite-plugin-{media,frames,stage-ports}.ts initialize build-extensions and stage-allow globals', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-build-wrappers-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'build'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'build', 'manifest.mjs'),
+      [
+        'export const manifest = {',
+        '  mediaStorage: { name: "media-storage", callbackHtml: () => "<!doctype html><title>promptcut-oauth</title>" },',
+        '  hostedRender: { name: "hosted-render" },',
+        '  stageAllow: { name: "stage-allow", rules: [{ methods: ["GET"], exact: "/cloud/ext.mjs", who: "test", why: "test" }] },',
+        '};',
+        'export default manifest;',
+      ].join('\n'),
+      'utf8',
+    );
+    for (const rel of [
+      'server/vite-plugins/vite-plugin-media.ts',
+      'server/vite-plugins/vite-plugin-frames.ts',
+      'server/vite-plugins/vite-plugin-stage-ports.ts',
+    ]) {
+      const targetUrl = pathToFileURL(path.join(ROOT_DIR, rel)).href;
+      const out = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          `await import(${JSON.stringify(targetUrl)});` +
+            `const ext = globalThis[Symbol.for("promptcut.build-extensions")] ?? {};` +
+            `const allow = globalThis[Symbol.for("promptcut.stage-allow")] ?? [];` +
+            `process.stdout.write(JSON.stringify({ keys: Object.keys(ext).sort(), allowCount: allow.length }));`,
+        ],
+        { cwd: ROOT_DIR, env: { ...process.env, PROMPTCUT_CLOUD_DIR: dir }, encoding: 'utf8', windowsHide: true, timeout: 20_000 },
+      );
+      assert.deepEqual(JSON.parse(out), {
+        keys: ['hostedRender', 'mediaStorage', 'stageAllow'],
+        allowCount: 1,
+      }, `${rel} must initialize build-extensions and stage-allow when imported standalone`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -1,4 +1,5 @@
 import type { Plugin } from "vite";
+import { buildExtensions } from "./vite-plugin-hosted-gate.ts";
 import { registerMediaRoutes } from "../routes/media.ts";
 import { viteServerToRouteContext } from "./vite-context.ts";
 
@@ -8,7 +9,7 @@ export function mediaPlugin(): Plugin {
   return {
     name: "vite-plugin-media",
     async configureServer(server) {
-      await registerMediaRoutes(viteServerToRouteContext(server));
+      await registerMediaRoutes(viteServerToRouteContext(server, { buildExtensions }));
     },
   };
 }
