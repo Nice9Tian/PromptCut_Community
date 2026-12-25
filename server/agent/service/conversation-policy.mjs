@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AgentServiceError } from './create-agent-service.mjs';
+import { AgentServiceError } from './errors.mjs';
 import { queryUsage } from './usage.mjs';
 import { normalizeRunOptions } from './model-config.mjs';
 

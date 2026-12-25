@@ -34,7 +34,7 @@
  * record (`collab.ts`).
  */
 import { forwardRef, useEffect, useImperativeHandle, useState, useSyncExternalStore } from "react";
-import { qrSvg } from "../../../server/qr.mjs";
+import { qrSvg } from "../../../shared/qr.mjs";
 import { ONLINE } from "../../online/mode";
 import { hosted, hostedTarget, type SharedMode, type Where } from "./sharedApi";
 import { ListEditor, LanRestartHint, readHostedUrl, writeHostedUrl } from "./SharedDialogs";

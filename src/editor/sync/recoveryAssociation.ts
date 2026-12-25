@@ -1,21 +1,16 @@
 import type { Project } from "../../kernel/project";
 // @ts-expect-error Browser-safe format validation, also used by the server.
-import { parseCollaboration } from "../../../server/recovery/descriptor.mjs";
-import { convertGoneProject, type GoneProof } from "./cloudGone";
+import { parseCollaboration } from "../../../shared/recovery/descriptor.mjs";
+import { convertGoneProject } from "./cloudGone";
+import type { CollaborationDescriptor, ConvertedFrom, GoneProof } from "./syncTypes";
+export type { CollaborationDescriptor, ConvertedFrom };
 import { verifiedBase, type CloudSnapshot } from "./cloudSnapshot";
 import { JOIN_REQUEST_TEXT, reopenNotice, type JoinRequestStatus } from "./joinRequestText";
 import { createRequestIds } from "./requestIds";
 import { tr } from "../../i18n/index.ts";
 
 
-export interface CollaborationDescriptor {
-  version: number;
-  roomId?: string;
-  service?: string;
-  where?: "lan" | "hosted";
-  hint?: string;
-  [key: string]: unknown;
-}
+/** CollaborationDescriptor lives in src/editor/sync/syncTypes.ts and is re-exported above. */
 let pending: { contentId: string; descriptor: CollaborationDescriptor | null } | null = null;
 let active: CollaborationDescriptor | null = null;
 let recovering = false;
@@ -39,15 +34,7 @@ export function isRecoveringAssociation(): boolean { return recovering; }
  * the original room ID and collaboration service address, plus the issuer, tombstone version and key ID from the document service's "no longer exists" proof.
  * It contains no account credentials and is not a recovery association: reopening a file that carries it gives an ordinary local project and no longer connects to the old cloud.
  */
-export interface ConvertedFrom {
-  v: 1;
-  roomId: string;
-  service: string;
-  authorityId: string;
-  tombstoneRevision: number;
-  kid: string;
-  convertedAt: string;
-}
+/** ConvertedFrom lives in src/editor/sync/syncTypes.ts and is re-exported above. */
 export function parseConvertedFrom(value: unknown): ConvertedFrom | null {
   const v = value as Partial<ConvertedFrom> | null;
   if (!v || typeof v !== "object" || v.v !== 1 || typeof v.roomId !== "string" || !/^sp_[a-z2-7]{26}$/.test(v.roomId) ||
@@ -244,7 +231,7 @@ export async function handleCloudAssociationReopen(
   let client = options.client;
   if (account === undefined) {
     try {
-      const flow = await import("./accountMoveFlow.ts");
+      const flow = await import("./accountCloudClient.ts");
       const c = await flow.accountCloud();
       if (c) {
         client = c.client;

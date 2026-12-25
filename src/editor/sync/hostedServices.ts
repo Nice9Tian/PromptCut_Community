@@ -28,7 +28,7 @@
  *
  * No React and no sync manager runtime (types only), so unit tests import it directly.
  */
-import type { AdminError, MemberRow } from "./syncManager";
+import type { AdminError, MemberRow } from "./syncTypes";
 import { tr } from "../../i18n/index.ts";
 
 export type HostedServiceName = "render" | "agent";

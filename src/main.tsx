@@ -4,6 +4,9 @@ import "./polyfillRandomUUID";
 import "./render/stageClockEntry";
 // The /api guard and invite code reading for online browser mode: must run before any other module is evaluated (C10a, see online/pageBoot.ts)
 import "./online/pageBoot";
+// Cloud AI provider: must be registered synchronously at the entry point before React renders.
+import { registerAiCloudProviderFromTable } from "./ai/extensionsBrowser";
+registerAiCloudProviderFromTable();
 import { createRoot } from "react-dom/client";
 import { installLocaleHeader } from "./i18n/index.ts";
 import "./index.css";

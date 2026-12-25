@@ -12,7 +12,7 @@
  *      endpoint / identity / notice); community edition provides harmless default implementations.
  */
 // @ts-expect-error Pure JS module without type declarations (imports of .mjs from `src/` are marked this way too)
-import { RecoveryCoordinator } from "../../server/recovery/coordinator.mjs";
+import { RecoveryCoordinator } from "../../shared/recovery/coordinator.mjs";
 import { tr } from "../i18n/index.ts";
 
 /* ======================================================================== *

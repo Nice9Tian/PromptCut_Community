@@ -40,10 +40,10 @@ test("AIEXT-1 The cloud AI table is a static import and must not be swapped in a
 });
 
 test("AIEXT-2 Registration happens at the entry point, not on a component", () => {
-  const boot = read("src/online/pageBoot.ts");
+  const main = read("src/main.tsx");
   assert.ok(
-    boot.includes("registerAiCloudProviderFromTable()"),
-    "registerAiCloudProviderFromTable() must be called once in the page boot sequence",
+    main.includes("registerAiCloudProviderFromTable()"),
+    "registerAiCloudProviderFromTable() must be called once at the main entry point",
   );
 
   // Components are not allowed to handle registration themselves: CloudAiPanel is deep in the tree
@@ -57,17 +57,18 @@ test("AIEXT-2 Registration happens at the entry point, not on a component", () =
 });
 
 test("AIEXT-3 Registration is ordered before rendering", () => {
-  // pageBoot is imported on line 2 of main.tsx (right after the render clock), while createRoot is at
-  // the end of main.tsx; so as long as registration is in pageBoot, it is guaranteed to precede
-  // rendering. This keeps watch that the order in main.tsx is not messed up.
+  // Both ./online/pageBoot and registerAiCloudProviderFromTable() must precede createRoot( in main.tsx
+  // so the provider is settled before React renders anything.
   const main = read("src/main.tsx");
   const bootAt = main.indexOf("./online/pageBoot");
+  const regAt = main.indexOf("registerAiCloudProviderFromTable()");
   const renderAt = main.indexOf("createRoot(");
   assert.ok(bootAt >= 0, "Does main.tsx no longer import ./online/pageBoot? The whole boot sequence is gone");
+  assert.ok(regAt >= 0, "registerAiCloudProviderFromTable() not found in main.tsx");
   assert.ok(renderAt >= 0, "createRoot( not found in main.tsx");
   assert.ok(
-    bootAt < renderAt,
-    "pageBoot must come before createRoot: the provider must be settled before React renders anything",
+    bootAt < renderAt && regAt < renderAt,
+    "pageBoot and registerAiCloudProviderFromTable() must come before createRoot: the provider must be settled before React renders anything",
   );
 });
 

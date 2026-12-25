@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { JSX } from "react";
 import { createPortal } from "react-dom";
-import { qrSvg } from "../../server/qr.mjs";
-import { linkOnLan } from "../../server/lan-open.mjs";
+import { qrSvg } from "../../shared/qr.mjs";
+import { linkOnLan } from "../../shared/lan-open.mjs";
 import { useSync } from "./sync/syncManager";
 import { localCollab } from "./sync/collab";
 import { tr } from "../i18n/index.ts";

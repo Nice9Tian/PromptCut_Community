@@ -47,3 +47,4 @@ export const PRODUCT = Object.freeze({
   ...NOTHING,
   ...(typeof __PROMPTCUT_PRODUCT__ !== 'undefined' ? __PROMPTCUT_PRODUCT__ : readDeclaration()),
 });
+globalThis[Symbol.for('promptcut.product')] = PRODUCT;

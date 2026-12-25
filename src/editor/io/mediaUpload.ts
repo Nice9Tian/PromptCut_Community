@@ -9,6 +9,8 @@ import { enqueueOnlineMedia } from "../../online/mediaUploadQueue";
 import { onlinePage } from "../../online/pageFlag";
 import { classifyFileDetailed } from "./mediaKinds";
 import { tr } from "../../i18n/index.ts";
+import type { UploadedMedia } from "../../../shared/uploadedMedia";
+export type { UploadedMedia };
 
 /**
  * Compile-time constant of the online build (usage and rationale in "online build pruning" of
@@ -37,27 +39,7 @@ const ONLINE_BUILD = typeof import.meta.env !== "undefined" && import.meta.env.V
  * never appears again.
  */
 
-export interface UploadedMedia {
-  hash: string;
-  ext: string;
-  name: string;
-  /** Absolute path in the local content store (old code from the migration period still reads it) */
-  path?: string;
-  /** /@media/<hash> */
-  url: string;
-  bytes: number;
-  /** The library already had the same content */
-  deduped?: boolean;
-  /**
-   * C6.6 two tiers (video only): `original` is just `hash` (those missing faststart have already been
-   * remuxed, and the hash is the one after remuxing), `small` is the small-variant hash; while the small
-   * variant is still being transcoded locally in the background it is null and `smallState` is pending, to
-   * be filled in by watchSmallTier.
-   */
-  tiers?: { original: string; small: string | null };
-  /** State of the small variant: pending / ready / failed / none (no video stream) */
-  smallState?: string;
-}
+/** UploadedMedia lives in shared/uploadedMedia.ts and is re-exported above. */
 
 /** The two tier fields in the server response → those two items of UploadedMedia */
 function tiersOf(data: { tiers?: { original?: unknown; small?: unknown }; small?: unknown }): Pick<UploadedMedia, "tiers" | "smallState"> {

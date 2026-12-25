@@ -1,11 +1,8 @@
 import { newProjectId, type Project } from "../../kernel/project";
-import type { CollaborationDescriptor, ConvertedFrom } from "./recoveryAssociation";
+import type { CollaborationDescriptor, ConvertedFrom, GoneProof } from "./syncTypes";
 import { tr } from "../../i18n/index.ts";
 
-/** Proof that "this project no longer exists", issued by the document service and checked by the client (`verifyGoneProof` in `server/recovery/gone-proof.mjs`) */
-export interface GoneProof {
-  v: 1; authorityId: string; projectId: string; state: "gone"; tombstoneRevision: number; issuedAt: number; kid: string; signature: string;
-}
+export type { GoneProof };
 
 /**
  * Expired cloud project → standalone local project (pure function, does not touch the store, sends no requests).
