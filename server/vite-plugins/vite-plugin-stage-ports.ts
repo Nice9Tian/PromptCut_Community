@@ -1,4 +1,5 @@
 import type { Plugin } from "vite";
+import { buildExtensions } from "./vite-plugin-hosted-gate.ts";
 import {
   registerStagePortsRoutes,
   projectMediaHashes,
@@ -16,7 +17,7 @@ export function stagePortsPlugin(): Plugin {
     name: "promptcut-stage-ports",
     apply: "serve",
     configureServer(server) {
-      handle = registerStagePortsRoutes(viteServerToRouteContext(server));
+      handle = registerStagePortsRoutes(viteServerToRouteContext(server, { buildExtensions }));
     },
     async transformIndexHtml() {
       if (!handle) return;
