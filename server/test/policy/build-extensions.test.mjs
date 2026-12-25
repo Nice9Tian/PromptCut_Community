@@ -149,7 +149,7 @@ test('SEAM-VITE-01 every vite config attaches the browser-side cloud alias plugi
   // Do not use regex: the opening bracket requires escaping in regex, and the local tool writing
   // this file eats backslashes (bitten four times). Directly find 'plugins:' one by one, then take
   // up to the matching ']'.
-  const configs = ['vite.config.ts', 'vite.prerender.config.ts'];
+  const configs = ['vite.config.ts', 'vite.prerender.config.ts', 'vite.ssr.config.ts'];
   const missing = [];
   for (const rel of configs) {
     const src = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');

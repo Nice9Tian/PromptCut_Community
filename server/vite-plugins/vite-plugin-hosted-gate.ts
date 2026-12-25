@@ -63,6 +63,7 @@ export const buildExtensions: Record<string, any> = Object.freeze({ ...loaded })
 // here: this entry point may be copied to a temporary directory for evaluation, where relative
 // paths cannot be found
 (globalThis as Record<symbol, unknown>)[Symbol.for("promptcut.stage-allow")] = buildExtensions.stageAllow?.rules ?? [];
+(globalThis as Record<symbol, unknown>)[Symbol.for("promptcut.build-extensions")] = buildExtensions;
 
 export function hostedGatePlugin(): Plugin {
   if (typeof buildExtensions.hostedGate?.createPlugin === "function") {
