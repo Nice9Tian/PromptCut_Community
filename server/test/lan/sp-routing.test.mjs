@@ -169,7 +169,7 @@ function loadPlugin() {
       fs.writeFileSync(outFile, js);
       return url;
     };
-    return import(compileTs(path.join(ROOT, 'server', 'vite-plugin-docservice.ts')));
+    return import(compileTs(path.join(ROOT, 'server', 'vite-plugins', 'vite-plugin-docservice.ts')));
   })();
   return pluginPromise;
 }

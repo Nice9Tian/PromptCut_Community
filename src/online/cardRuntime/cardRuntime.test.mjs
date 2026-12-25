@@ -393,8 +393,8 @@ test("OCE-T-09 Tailwind supplementary generation: candidate class names; utility
 });
 
 test("OCE-T-10 code identity: the page algorithm and the desktop cardCodeIdentity compute the same value for every card in the repo", async () => {
-  const cards = await import(srcUrl("../server/vite-plugin-cards.ts"));
-  const { sourceHash } = await import(srcUrl("../server/card-sync.mjs"));
+  const cards = await import(srcUrl("../server/vite-plugins/vite-plugin-cards.ts"));
+  const { sourceHash } = await import(srcUrl("../server/pipelines/card-sync.mjs"));
   const text = (rel) => { try { const f = path.join(ROOT, rel); return fs.statSync(f).isFile() ? fs.readFileSync(f, "utf8") : null; } catch { return null; } };
   assert.equal(await CI.sourceHashOf("a\r\nb", sha256), sourceHash("a\r\nb"), "Content hash uses the same algorithm as the content store and the desktop app (line endings are normalized to LF first)");
   assert.equal(await CI.sourceHashOf("a\r\nb"), sourceHash("a\nb"), "Defaults to WebCrypto, same result");

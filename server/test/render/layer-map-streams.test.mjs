@@ -9,12 +9,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { layerMapOf, layerStreamsOf, splitCandidatesOf, splitStreamCandidatesOf, streamCandidateKey, STREAM_CANDIDATE_PREFIX, LAYER_MAP_VERSION } from '../../artifact-transfer.mjs';
+import { layerMapOf, layerStreamsOf, splitCandidatesOf, splitStreamCandidatesOf, streamCandidateKey, STREAM_CANDIDATE_PREFIX, LAYER_MAP_VERSION } from '../../pipelines/artifact-transfer.mjs';
 import { resultKeyOf, describeEnvironment } from '../../render-node/fingerprint.mjs';
-import { planStreams, queueStreamOf, STREAM_CODE_VERSION } from '../../frame-stream.mjs';
-import { FramePipeline } from '../../frame-pipeline.mjs';
+import { planStreams, queueStreamOf, STREAM_CODE_VERSION } from '../../pipelines/frame-stream.mjs';
+import { FramePipeline } from '../../pipelines/frame-pipeline.mjs';
 import { splitPlan } from '../../render-node/split.mjs';
-import { createPrerenderExecutor } from '../../prerender-executor.mjs';
+import { createPrerenderExecutor } from '../../pipelines/prerender-executor.mjs';
 import { clipsPlan } from '../_helpers/m7-kit.mjs';
 import { QUEUE_DEFAULTS } from '../../render-queue/constants.mjs';
 import { streamInputSig } from '../../../src/render/streamInputSig.mjs';
@@ -160,7 +160,7 @@ test('splitStreamCandidatesOf: collects only stream tasks and records fingerprin
 });
 
 test('Executor afterSplit: stream candidates are recorded in the same record (keys carry a stream: prefix); with no stream tasks it records only once', async () => {
-  const { createPrerenderExecutor } = await import('../../prerender-executor.mjs');
+  const { createPrerenderExecutor } = await import('../../pipelines/prerender-executor.mjs');
   const recorded = [];
   const pipeline = { recordSplitCandidates: (m) => recorded.push([...m.entries()]) };
   const exec = createPrerenderExecutor({ pipeline, projects: { get: async () => ({ tracks: [], duration: 1 }) } });

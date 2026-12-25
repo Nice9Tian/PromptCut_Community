@@ -26,7 +26,7 @@ import { credentialStoreFor } from '../../../server/auth/store.mjs';
 import { isLocalOrigin } from '../../../server/auth/origin.mjs';
 import { createAssetTicketVerifier } from '../../../server/auth/asset-tickets.mjs';
 import { createFsStore, ensureLayoutSync, LAYOUTS } from '../../../server/asset-store/fs-store.mjs';
-import { startAssetAnnounce } from '../../../server/asset-announce.mjs';
+import { startAssetAnnounce } from '../../../server/pipelines/asset-announce.mjs';
 
 const NAMESPACES = ['media', 'snap', 'px'];
 const REGISTERED = Symbol.for('promptcut.probe.ts-resolve');
@@ -65,8 +65,8 @@ export async function startProbeServices({ dataDir, docPort, assetPort, host = '
 
   registerTsResolve();
   const [assetService, media] = await Promise.all([
-    import('../../../server/asset-service.ts'),
-    import('../../../server/vite-plugin-media.ts'),
+    import('../../../server/pipelines/asset-service.ts'),
+    import('../../../server/vite-plugins/vite-plugin-media.ts'),
   ]);
   const stores = {};
   for (const ns of NAMESPACES) {

@@ -13,7 +13,7 @@ import {
   mutateDataServerMembers,
   readProjectHistory,
   relinquishLocalDataServer,
-} from "../../data-server.mjs";
+} from "../../pipelines/data-server.mjs";
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "pc-data-server-test-"));

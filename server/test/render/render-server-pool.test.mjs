@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRenderServerPool, parseInviteFromInput, normalizeWsUrl } from "../../render-server-pool.mjs";
+import { createRenderServerPool, parseInviteFromInput, normalizeWsUrl } from "../../pipelines/render-server-pool.mjs";
 
 test("parseInviteFromInput parses valid LAN and hosted invite links and rejects bad/legacy links", () => {
   const code = "A".repeat(43);

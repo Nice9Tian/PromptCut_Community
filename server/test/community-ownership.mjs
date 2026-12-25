@@ -74,9 +74,9 @@ export const LAN_DIRS = Object.freeze([
 export const LAN_FILES = Object.freeze([
   'shared/lan-open.mjs',
   'shared/lan-open.d.mts',
-  'server/lan-open.mjs',
-  'server/lan-open.d.mts',
-  'server/vite-plugin-lan-open.ts',
+  'server/lib/lan-open.mjs',
+  'server/lib/lan-open.d.mts',
+  'server/vite-plugins/vite-plugin-lan-open.ts',
   'src/editor/LanOpenDialog.tsx',
   'src/editor/sync/lanMemberSource.ts',
   'src/editor/sync/lanBoot.ts',
@@ -142,8 +142,8 @@ export const LOADER_WHITELIST = Object.freeze([
   // Three new loading points registered on 2026-10-27 when merging five work items:
   'src/ai/extensionsLoad.mjs',            // Work item A: cloud AI panel (Node side, uses PROMPTCUT_CLOUD_DIR)
   'server/agent/service/extensions.mjs',  // Work item C: server-side Agent runner (lazy synchronous require, cyclic dependency graph)
-  'server/vite-plugin-hosted-gate.ts',    // Work item D: build plugins and release scripts
-  'server/vite-plugin-cloud-seams.ts',    // Browser-side alias resolution created during merge (A1/B1, see Section 10)
+  'server/vite-plugins/vite-plugin-hosted-gate.ts',    // Work item D: build plugins and release scripts
+  'server/vite-plugins/vite-plugin-cloud-seams.ts',    // Browser-side alias resolution created during merge (A1/B1, see Section 10)
   'server/auth/product.mjs',              // Product declaration: read product.config.json in the closed-source directory if present (Section 14 of master spec)
   'scripts/test-suite.mjs',               // After A2, collect the batch of tests moved under the closed-source directory
 ]);

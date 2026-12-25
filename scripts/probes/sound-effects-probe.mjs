@@ -88,7 +88,7 @@ let project, recipes, mediaFiles, expectedPcm;
 const httpServers = [];
 async function serveAssets(service, root, port) {
   const middleware = service.mediaMiddleware(root);
-  const { assetServiceMiddleware } = await import('../../server/asset-service.ts');
+  const { assetServiceMiddleware } = await import('../../server/pipelines/asset-service.ts');
   const asset = assetServiceMiddleware(root);
   const server = http.createServer((req, res) => { void asset(req, res, () => { void middleware(req, res, () => { res.statusCode = 404; res.end(); }); }); });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
@@ -100,7 +100,7 @@ try {
   const typing = await import('../../src/kernel/typingEvents.ts');
   const cards = await import('../../src/cards/native/sound-effects.ts');
   const flow = await import('../../src/audio/soundGeneration.ts');
-  const service = await import('../../server/vite-plugin-media.ts');
+  const service = await import('../../server/vite-plugins/vite-plugin-media.ts');
   const { actions, getState } = await import('../../src/store/project.ts');
   const { createEmptyProject, audioClipsAt } = await import('../../src/kernel/project.ts');
   const { audioPlanOf } = await import('../../src/kernel/audioPlan.mjs');

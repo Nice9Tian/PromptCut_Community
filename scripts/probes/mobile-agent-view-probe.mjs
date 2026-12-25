@@ -40,7 +40,7 @@ import puppeteer from 'puppeteer';
 import { createServer as createViteServer } from 'vite';
 // This vite instance does not use vite.config.ts, aliases must be attached manually (if omitted,
 // browser-side transform 500, page fails to open)
-import { cloudSeamsPlugin } from '../../server/vite-plugin-cloud-seams.ts';
+import { cloudSeamsPlugin } from '../../server/vite-plugins/vite-plugin-cloud-seams.ts';
 import react from '@vitejs/plugin-react';
 import { PNG } from 'pngjs';
 import { PROBE_CHROME_ARGS } from './probe-chrome.mjs';

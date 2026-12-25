@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer as createVite } from "vite";
 
 import { applyCardDefinition, detachCardNode } from "../../../src/kernel/cardAuthoring.mjs";
-import { checkCardSource, checkMonolithCard } from "../../vite-plugin-cards.ts";
+import { checkCardSource, checkMonolithCard } from "../../vite-plugins/vite-plugin-cards.ts";
 import { loadSsrHost } from "../../agent/ssr-host.mjs";
 import { CLOUD_TOOL_PLAN } from "../../agent/service/cloud-tools.mjs";
 

@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LAN_HOST_COMMAND, boundToLan, lanOpenInfo, linkOnLan } from '../../lan-open.mjs';
+import { LAN_HOST_COMMAND, boundToLan, lanOpenInfo, linkOnLan } from '../../lib/lan-open.mjs';
 
 test('LO1 Whether it is bound to the LAN is judged by the actual listening address', () => {
   for (const a of ['0.0.0.0', '::', '[::]', '', '192.168.1.23', '10.0.0.5', '::ffff:192.168.1.23']) {

@@ -19,7 +19,7 @@ const ROOT_DIR = path.join(HERE, '..', '..', '..');
 // Community edition (public repo) has no cloud/: tests for the closed-source half are skipped
 // there, matching the approach in agent-extensions EXT1
 const NO_CLOUD = fs.existsSync(path.join(ROOT_DIR, 'cloud')) ? false : 'The current checkout has no cloud/ directory (community edition)';
-const ENTRY = path.join(HERE, '..', '..', 'vite-plugin-hosted-gate.ts');
+const ENTRY = path.join(HERE, '..', '..', 'vite-plugins', 'vite-plugin-hosted-gate.ts');
 const CLOUD_RENDER_HOST = path.join(HERE, '..', '..', '..', 'cloud', 'scripts', 'render-host.mjs');
 
 /** Load a fresh `vite-plugin-hosted-gate.ts` (bypasses module cache to re-run top-level await) */
@@ -176,7 +176,7 @@ test('SEAM-VITE-02 alias manifest: every alias the plugin recognizes must appear
   // causes the private edition to silently get community edition behavior. Therefore, both tables
   // must match item by item.
   const ALIAS_RE = new RegExp('"(#promptcut-cloud-[a-z-]+)"', 'g');
-  const plugin = fs.readFileSync(path.join(ROOT_DIR, 'server', 'vite-plugin-cloud-seams.ts'), 'utf8');
+  const plugin = fs.readFileSync(path.join(ROOT_DIR, 'server', 'vite-plugins', 'vite-plugin-cloud-seams.ts'), 'utf8');
   const fromPlugin = [...plugin.matchAll(ALIAS_RE)].map((m) => m[1]).sort();
   assert.ok(fromPlugin.length >= 4, 'Too few aliases recognized in the plugin:' + fromPlugin.join(', '));
 
@@ -207,7 +207,7 @@ test('SEAM-PRUNE-01 online build prune table: the entries exist, the criteria ar
   // cannot achieve this; see "Online build pruning" in src/online/pageFlag.ts for reasons).
   // Its **premise** is that all three criteria are compile-time constants; if criteria change, this
   // table might prune live code. Therefore, all three items must be pinned down:
-  const { PRUNED_MODULES } = await import('../../vite-plugin-online-prune.ts');
+  const { PRUNED_MODULES } = await import('../../vite-plugins/vite-plugin-online-prune.ts');
 
   // 1. Entries must not go stale (CLOUD_FILES just suffered from eight dead entries)
   const dead = PRUNED_MODULES.filter((rel) => !fs.existsSync(path.join(ROOT_DIR, rel)));

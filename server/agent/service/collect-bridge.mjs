@@ -51,7 +51,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { siteNames, siteOfUrl } from '../../collect-cookies.mjs';
+import { siteNames, siteOfUrl } from '../../lib/collect-cookies.mjs';
 import { initiatorOffline } from './cloud-tools.mjs';
 
 /**

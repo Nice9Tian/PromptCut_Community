@@ -168,7 +168,7 @@ const TIMEOUT_MS = intArg('--timeout-ms', 180_000, 1000);
 const started = Date.now();
 const runId = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
 
-const here = new URL('.', import.meta.url);
+const here = new URL('./', import.meta.url);
 const mod = (rel) => import(new URL(`../../${rel}`, here));
 
 const log = (event, fields = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), event, ...fields }));

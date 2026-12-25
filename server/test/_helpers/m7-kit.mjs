@@ -196,7 +196,7 @@ export const layerV3Gate = () => markerGate(['src/render/snapshotSource.ts'], /K
 /* K8 */
 export const IDLE_TAKEOVER_FILES = [
   'server/render-node/local-node.mjs', 'server/render-node/lock-idle.mjs', 'server/render-node/takeover.mjs',
-  'server/render-node/split.mjs', 'server/card-lock.mjs', 'server/queue-publish.mjs', 'server/prerender-executor.mjs',
+  'server/render-node/split.mjs', 'server/pipelines/card-lock.mjs', 'server/pipelines/queue-publish.mjs', 'server/pipelines/prerender-executor.mjs',
 ];
 export const IDLE_TAKEOVER_NAMES = ['idleLockTakeover', 'takeoverIdleLock', 'shouldTakeoverLock', 'lockIdleTakeover', 'takeoverWhenIdle', 'takeoverIfIdle'];
 export const idleTakeoverGate = () => exportGate(IDLE_TAKEOVER_FILES, IDLE_TAKEOVER_NAMES);

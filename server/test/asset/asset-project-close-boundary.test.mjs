@@ -8,7 +8,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { createAssetRevocationConsumer } from '../../asset-store/project-revocations.mjs';
 import { startAssetProjectFixture } from '../fixtures/asset-project-service.mjs';
-import { StreamStore, handleStreamRequest } from '../../frame-stream.mjs';
+import { StreamStore, handleStreamRequest } from '../../pipelines/frame-stream.mjs';
 import { createProjectAssetStores } from '../../asset-store/project-stores.mjs';
 import { projectFileAccepted, publicationMarker } from '../../asset-store/project-io.mjs';
 

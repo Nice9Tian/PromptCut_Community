@@ -14,7 +14,7 @@ import {
   mutateDataServerMembers,
   readProjectHistory,
   relinquishLocalDataServer,
-} from "../../../server/data-server.mjs";
+} from "../../../server/pipelines/data-server.mjs";
 
 const {
   canBecomeDataServer,

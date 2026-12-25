@@ -13,8 +13,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FramePipeline } from '../../frame-pipeline.mjs';
-import { createPrerenderExecutor } from '../../prerender-executor.mjs';
+import { FramePipeline } from '../../pipelines/frame-pipeline.mjs';
+import { createPrerenderExecutor } from '../../pipelines/prerender-executor.mjs';
 
 const project = { id: 'p1', width: 64, height: 36, fps: 30, duration: 1, tracks: [], media: [] };
 

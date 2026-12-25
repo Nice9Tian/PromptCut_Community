@@ -25,15 +25,15 @@ mock.module(new URL('../../bakery/index.mjs', import.meta.url).href, {
   exports: { openBakery: async () => refuse('openBakery')(), findFfmpeg: async () => refuse('findFfmpeg')(), streamPngVideo: refuse('streamPngVideo'), bakeFrames: async () => refuse('bakeFrames')() },
 });
 
-const { FramePipeline } = await import('../../frame-pipeline.mjs');
-const { initInfo, segmentInfo, streamAdoption } = await import('../../frame-stream.mjs');
-const { collectStreamResult, manifestMatches, manifestKeyOf, manifestKindOf, applyResult, pushResult, RESULT_VERSION, PX_NS } = await import('../../artifact-transfer.mjs');
+const { FramePipeline } = await import('../../pipelines/frame-pipeline.mjs');
+const { initInfo, segmentInfo, streamAdoption } = await import('../../pipelines/frame-stream.mjs');
+const { collectStreamResult, manifestMatches, manifestKeyOf, manifestKindOf, applyResult, pushResult, RESULT_VERSION, PX_NS } = await import('../../pipelines/artifact-transfer.mjs');
 const { createAssetClient } = await import('../../asset-store/client.mjs');
 const { resultKeyOf } = await import('../../render-node/fingerprint.mjs');
 const F = await import('../_helpers/fake-artifact-fixtures.mjs');
 const { streamManifest, streamManifestCovers, streamManifestBlocks, streamTaskFrames, BROWSER_STREAM_ENCODER, STREAM_SEGMENT_FRAMES,
   alphaBoxOf, mergeStreamManifest, streamTaskStride, isSparseStreamTask } = await import('../../../src/online/browserNode.ts');
-const { mergeStreamResult } = await import('../../artifact-transfer.mjs');
+const { mergeStreamResult } = await import('../../pipelines/artifact-transfer.mjs');
 const { rgbaAlphaBox } = await import('../../bakery/capture-canvas.mjs');
 const { buildStreamInit, buildStreamSegment, codecOfAvcC } = await import('../../../src/render/streamMux.ts');
 const { packedSize } = await import('../../../src/render/streamEncode.ts');

@@ -10,9 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   pidAlive, sweepFrameLibrary, sweepExportRoot, pruneExportDir, claimExportDir, EXPORT_KEEP, LEGACY_PLAYBACK_AGE_MS,
-} from '../../storage-leftovers.mjs';
-import { MovFrameStore, PlaybackMovStore } from '../../frame-mov.mjs';
-import { FramePipeline } from '../../frame-pipeline.mjs';
+} from '../../lib/storage-leftovers.mjs';
+import { MovFrameStore, PlaybackMovStore } from '../../pipelines/frame-mov.mjs';
+import { FramePipeline } from '../../pipelines/frame-pipeline.mjs';
 
 const DEAD = 424242;
 const ALIVE = process.pid;
@@ -147,8 +147,8 @@ test('two exports in the same second do not reuse a directory', async () => {
 });
 
 test('Consolidation: the export directory rules exist in one place only. Every name claimExportDir creates is recognized by the export list, and deleting only intermediate files and the cleanup after an export completes leave the same set of files', async () => {
-  const L = await import('../../exports-list.mjs');
-  const S = await import('../../storage-leftovers.mjs');
+  const L = await import('../../pipelines/exports-list.mjs');
+  const S = await import('../../lib/storage-leftovers.mjs');
   assert.equal(L.EXPORT_ID_RE, S.EXPORT_ID_RE, 'the same regex object');
   assert.equal(L.KEEP_NAMES, S.EXPORT_KEEP, 'the kept names are one and the same list');
   assert.equal(L.DELIVERABLE_NAMES, S.EXPORT_DELIVERABLES);
