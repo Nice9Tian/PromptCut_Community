@@ -59,7 +59,7 @@ function compileTs(absFile) {
   return url;
 }
 
-const { mediaMiddleware, OAUTH_CALLBACK_PATH } = await import(compileTs(path.join(ROOT, 'server', 'vite-plugin-media.ts')));
+const { mediaMiddleware, OAUTH_CALLBACK_PATH } = await import(compileTs(path.join(ROOT, 'server', 'vite-plugins', 'vite-plugin-media.ts')));
 
 /** Mount the middleware on a bare http server. `next()` returns 404: in real environments that is Vite's SPA fallback */
 async function serve() {

@@ -72,7 +72,7 @@ test('PD-3 community edition refuses to create cloud projects outright; addresse
 
 test('PD-4 the community edition editor process allows no account cloud (except those a probe explicitly allows)', () => {
   const r = asCommunity(`
-    const { accountDocUrlAllowed, ACCOUNT_CLOUD_ORIGIN } = await import(${JSON.stringify(new URL('../../account-card-link.mjs', import.meta.url).href)});
+    const { accountDocUrlAllowed, ACCOUNT_CLOUD_ORIGIN } = await import(${JSON.stringify(new URL('../../pipelines/account-card-link.mjs', import.meta.url).href)});
     console.log(JSON.stringify({
       origin: ACCOUNT_CLOUD_ORIGIN,
       plain: accountDocUrlAllowed('wss://accounts.example/hosted/', {}),

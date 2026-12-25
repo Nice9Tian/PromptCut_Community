@@ -110,7 +110,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { wsClient, rawHandshake, sleep, waitFor } from './fake-ws-kit.mjs';
 import { ask, PROTOCOL } from './auth-kit.mjs';
-import { isUnsafePort } from '../../safe-port.mjs';
+import { isUnsafePort } from '../../lib/safe-port.mjs';
 
 export const ROOT = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
 export const PROBE = path.join(ROOT, 'scripts', 'probes', 'shared-project-probe.mjs');

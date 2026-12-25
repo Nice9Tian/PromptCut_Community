@@ -21,7 +21,7 @@ import { createRenderQueue, QUEUE_DEFAULTS } from '../../render-queue/index.mjs'
 import { createRouter } from '../../docservice/router.mjs';
 import { renderQueueModule } from '../../docservice/modules/render-queue.mjs';
 import { makeTaskInput } from './fake-render-queue-env.mjs';
-import { createQueueIdleGate } from '../../queue-idle.mjs';
+import { createQueueIdleGate } from '../../pipelines/queue-idle.mjs';
 
 export const FP = 'aaaaaaaaaaaaaaaa';
 

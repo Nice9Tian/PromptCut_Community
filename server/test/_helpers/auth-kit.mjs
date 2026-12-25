@@ -235,8 +235,8 @@ export function loadAsset() {
       fs.writeFileSync(outFile, js);
       return url;
     };
-    const media = await import(compileTs(path.join(ROOT, 'server', 'vite-plugin-media.ts')));
-    const asset = await import(compileTs(path.join(ROOT, 'server', 'asset-service.ts')));
+    const media = await import(compileTs(path.join(ROOT, 'server', 'vite-plugins', 'vite-plugin-media.ts')));
+    const asset = await import(compileTs(path.join(ROOT, 'server', 'pipelines', 'asset-service.ts')));
     const store = await import('../../asset-store/index.mjs');
     return { media, asset, store };
   })();

@@ -210,7 +210,7 @@ test('local device info: stable and valid; environment variables can override it
 });
 
 test('prerender process asset fallback: the asset service on another machine requires a ticket; once setMediaFallbackTicket provides one, Bearer is sent', async (t) => {
-  const client = await import(harness.compileTs(path.join(ROOT, 'server', 'asset-client.ts')));
+  const client = await import(harness.compileTs(path.join(ROOT, 'server', 'lib', 'asset-client.ts')));
   const kit = await assetTicketKit();
   const remote = await harness.serve({ chunkSize: 1024, isTrusted: () => false, tickets: kit.tickets });
   const buf = crypto.randomBytes(3000);

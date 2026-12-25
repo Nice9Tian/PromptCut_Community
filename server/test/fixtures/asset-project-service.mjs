@@ -28,7 +28,7 @@ export function compileAssetModules(out) {
     fs.writeFileSync(dest, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText);
     return url;
   }
-  return Promise.all([import(compile(path.join(ROOT, 'server/asset-service.ts'))), import(compile(path.join(ROOT, 'server/vite-plugin-media.ts'))), import(compile(path.join(ROOT, 'server/vite-plugin-shots.ts')))]).then(([asset, media, shots]) => ({ asset, media, shots }));
+  return Promise.all([import(compile(path.join(ROOT, 'server/pipelines/asset-service.ts'))), import(compile(path.join(ROOT, 'server/vite-plugins/vite-plugin-media.ts'))), import(compile(path.join(ROOT, 'server/vite-plugins/vite-plugin-shots.ts')))]).then(([asset, media, shots]) => ({ asset, media, shots }));
 }
 
 export async function startAssetProjectFixture({ port = 0, out = null, wrapStore = null } = {}) {

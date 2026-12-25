@@ -237,7 +237,7 @@ test('C10A-L17-Q5 a node that claims a prerender retry plan task: treats the cli
 });
 
 test('C10A-L17-Q6 the pipeline\'s prerender retry registration: merged into the prerender set and matched by content identity; regular plans and track streams do not carry the prerender retry clips', async () => {
-  const { FramePipeline } = await import('../../frame-pipeline.mjs');
+  const { FramePipeline } = await import('../../pipelines/frame-pipeline.mjs');
   const control = (clipId, label) => ({ clipId, snapshotKey: `snap-${label}`, contentKey: `ck-${label}`, tier: 'shared' });
   const entry = { key: 'e1', project: { id: 'doc-1' }, cardPlan: [control('c-heavy', 'h'), control('c-light', 'l')], basePrerenderSet: new Set(['c-heavy']) };
   entry.prerenderSet = entry.basePrerenderSet;

@@ -38,10 +38,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CardFrameCache } from '../../card-cache.mjs';
-import { planStreams, queueStreamOf } from '../../frame-stream.mjs';
+import { CardFrameCache } from '../../pipelines/card-cache.mjs';
+import { planStreams, queueStreamOf } from '../../pipelines/frame-stream.mjs';
 import { splitPlan, withInnerCards, innerCardIds, isUserCardControl, cardIdsOf } from '../../render-node/split.mjs';
-import { snapshotTier } from '../../snapshot-store.mjs';
+import { snapshotTier } from '../../pipelines/snapshot-store.mjs';
 import { projectCardGraph } from '../../../src/kernel/cardGraph.mjs';
 import { clipsPlan } from '../_helpers/m7-kit.mjs';
 

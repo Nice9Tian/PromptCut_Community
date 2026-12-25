@@ -9,9 +9,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createPushQueue, PUSH_QUEUE_FILE } from '../../artifact-push.mjs';
-import { ALL, createPushScope } from '../../push-scope.mjs';
-import { selectAssetClient, foreignAssetEndpoints } from '../../asset-select.mjs';
+import { createPushQueue, PUSH_QUEUE_FILE } from '../../pipelines/artifact-push.mjs';
+import { ALL, createPushScope } from '../../lib/push-scope.mjs';
+import { selectAssetClient, foreignAssetEndpoints } from '../../lib/asset-select.mjs';
 import { normalizeEntry } from '../../auth/shared-config.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'push-scope-'));

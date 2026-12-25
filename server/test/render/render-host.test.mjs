@@ -479,7 +479,7 @@ test('RH6 code version filtering is unchanged: a host with a different codeVersi
 test('RH-fallback-ticket asset fallback picks the ticket by base URL: each of the two asset services accepts only its own ticket, and reading from the second one uses the ticket of the second project (no longer 401)', async (t) => {
   const harness = createAssetHarness();
   t.after(() => harness.cleanup());
-  const client = await import(harness.compileTs(path.join(ROOT, 'server', 'asset-client.ts')));
+  const client = await import(harness.compileTs(path.join(ROOT, 'server', 'lib', 'asset-client.ts')));
   // Two asset services, their respective ticket issuers (different projects, different keys),
   // both treat source as remote (requiring tickets)
   const kitA = await assetTicketKit();

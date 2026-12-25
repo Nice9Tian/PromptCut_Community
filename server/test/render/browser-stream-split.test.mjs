@@ -17,7 +17,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { splitPlan } from '../../render-node/split.mjs';
 import { checkClaimable } from '../../render-node/filter.mjs';
-import { queueStreamOf, planListStreams, planStreams } from '../../frame-stream.mjs';
+import { queueStreamOf, planListStreams, planStreams } from '../../pipelines/frame-stream.mjs';
 import { createLocalNode } from '../../render-node/local-node.mjs';
 import { rk, clipsPlan } from '../_helpers/m7-kit.mjs';
 

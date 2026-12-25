@@ -1,4 +1,4 @@
-import { tr } from "../../i18n.mjs";
+import { tr } from "../../lib/i18n.mjs";
 /** Project-wide live selections. Only connection principals and an owner-supplied
  * authority callback can name members or authorize a run. Nothing here is durable.
  */

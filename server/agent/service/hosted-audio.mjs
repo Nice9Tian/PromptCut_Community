@@ -26,8 +26,8 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { measureLoudness } from '../../audio-loudness.mjs';
-import { ffprobeText } from '../../audio-source.mjs';
+import { measureLoudness } from '../../lib/audio-loudness.mjs';
+import { ffprobeText } from '../../lib/audio-source.mjs';
 
 export const HOSTED_AUDIO_DEFAULTS = Object.freeze({
   /** Total limit on assets fetched for a single measurement */

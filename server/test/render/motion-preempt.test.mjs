@@ -10,7 +10,7 @@ import { createFakeClock, createMessageCollector, T0 } from '../_helpers/fake-re
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { collectStreamResult, createAssetSink, writeManifest } from '../../artifact-transfer.mjs';
+import { collectStreamResult, createAssetSink, writeManifest } from '../../pipelines/artifact-transfer.mjs';
 import { mergeStreamManifest, streamManifest, streamManifestCovers, streamManifestPuts } from '../../../src/online/browserNode.ts';
 import { OnlineSnapshotSource } from '../../../src/render/snapshotSource.ts';
 

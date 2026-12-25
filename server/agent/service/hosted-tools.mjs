@@ -33,7 +33,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createAssetClient } from '../../asset-store/client.mjs';
-import { extractGuideSection } from '../../prompt-tiers.mjs';
+import { extractGuideSection } from '../../pipelines/prompt-tiers.mjs';
 import { createSlot, createSoundTools, newSoundState } from './hosted-sound.mjs';
 import { createAudioTools } from './hosted-audio.mjs';
 import { createCardAudioTools, newCardAudioState } from './hosted-card-audio.mjs';

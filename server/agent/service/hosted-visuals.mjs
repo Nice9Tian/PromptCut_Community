@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { isolateClip } from '../../vision-project.mjs';
+import { isolateClip } from '../../lib/vision-project.mjs';
 import {
   atomicWrite,
   contentCrop,
@@ -35,7 +35,7 @@ import {
   sampleTimes,
   specKey,
   writeJson,
-} from '../../ai-visual.mjs';
+} from '../../lib/ai-visual.mjs';
 
 export {
   GIF_FRAMES,

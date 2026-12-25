@@ -541,7 +541,7 @@ export function backupGate() {
 /* ================================================================== K11 Merge distribution */
 
 export function mergeGate() {
-  const src = exists('server/asset-service.ts') ? fs.readFileSync(repoPath('server/asset-service.ts'), 'utf8') : '';
+  const src = exists('server/pipelines/asset-service.ts') ? fs.readFileSync(repoPath('server/pipelines/asset-service.ts'), 'utf8') : '';
   return /\bmerge\b/.test(src) ? { ok: true } : { ok: false, reason: skipReason('No merge route appears in server/asset-service.ts') };
 }
 export const MERGE_PATH = (projectId, key) => `/api/asset/merge/${projectId}/${key}`;

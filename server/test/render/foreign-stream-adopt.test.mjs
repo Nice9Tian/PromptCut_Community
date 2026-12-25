@@ -34,9 +34,9 @@ mock.module(new URL('../../bakery/index.mjs', import.meta.url).href, {
   exports: { openBakery: async () => refuse('openBakery')(), findFfmpeg: async () => refuse('findFfmpeg')(), streamPngVideo: refuse('streamPngVideo'), bakeFrames: async () => refuse('bakeFrames')() },
 });
 
-const { FramePipeline } = await import('../../frame-pipeline.mjs');
-const { planStreams, relockStreams, queueStreamOf, STREAM_CODE_VERSION } = await import('../../frame-stream.mjs');
-const { pushResult, layerMapOf, layerMapKeyOf } = await import('../../artifact-transfer.mjs');
+const { FramePipeline } = await import('../../pipelines/frame-pipeline.mjs');
+const { planStreams, relockStreams, queueStreamOf, STREAM_CODE_VERSION } = await import('../../pipelines/frame-stream.mjs');
+const { pushResult, layerMapOf, layerMapKeyOf } = await import('../../pipelines/artifact-transfer.mjs');
 const { createAssetClient } = await import('../../asset-store/client.mjs');
 const { resultKeyOf } = await import('../../render-node/fingerprint.mjs');
 const { splitPlan } = await import('../../render-node/split.mjs');

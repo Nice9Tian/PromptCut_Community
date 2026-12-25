@@ -11,8 +11,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bakeInputOf, isolatedCardProject, manifestKey, snapshotManifest, manifestCovers, manifestBlocks, RESULT_MAX_BYTES } from "./bakeTask.ts";
 import { splitPlan } from "../../server/render-node/split.mjs";
-import { manifestMatches, manifestKeyOf, RESULT_MAX_BYTES as SERVER_MAX } from "../../server/artifact-transfer.mjs";
-import { FramePipeline } from "../../server/frame-pipeline.mjs";
+import { manifestMatches, manifestKeyOf, RESULT_MAX_BYTES as SERVER_MAX } from "../../server/pipelines/artifact-transfer.mjs";
+import { FramePipeline } from "../../server/pipelines/frame-pipeline.mjs";
 
 const H = (n) => String(n).padStart(64, "0");
 

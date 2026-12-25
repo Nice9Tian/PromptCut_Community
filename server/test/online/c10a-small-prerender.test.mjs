@@ -104,7 +104,7 @@ function fakeClient({ failPx = false, present = null } = {}) {
 }
 
 it('C10A-PS-04 a manifest carrying a small-size hash table: both tiers are pushed, the original size goes to snap, and the small bitmaps go to px as WebP', async () => {
-  const { pushResult } = await import(repoUrl('server/artifact-transfer.mjs'));
+  const { pushResult } = await import(repoUrl('server/pipelines/artifact-transfer.mjs'));
   const { result, readBlob } = snapshotResult();
   const client = fakeClient();
   await pushResult(client, result, readBlob);
@@ -116,13 +116,13 @@ it('C10A-PS-04 a manifest carrying a small-size hash table: both tiers are pushe
 });
 
 it('C10A-PS-05 completion condition: if any one small-size chunk fails to push, this segment does not count as complete (pushResult throws)', async () => {
-  const { pushResult } = await import(repoUrl('server/artifact-transfer.mjs'));
+  const { pushResult } = await import(repoUrl('server/pipelines/artifact-transfer.mjs'));
   const { result, readBlob } = snapshotResult();
   await assert.rejects(pushResult(fakeClient({ failPx: true }), result, readBlob), 'it is not complete even if all the original-size ones were pushed');
 });
 
 it('C10A-PS-06 dedup checks both tiers: the manifest lists small sizes but the asset service is missing a chunk, so blocksPresent returns false', async () => {
-  const { blocksPresent } = await import(repoUrl('server/artifact-transfer.mjs'));
+  const { blocksPresent } = await import(repoUrl('server/pipelines/artifact-transfer.mjs'));
   const { result } = snapshotResult();
   const missing = result.small[1][1];
   assert.equal(await blocksPresent(fakeClient({ present: () => true }), result), true, 'both tiers present');
@@ -141,7 +141,7 @@ it('C10A-PS-06 dedup checks both tiers: the manifest lists small sizes but the a
  * in these two places, rather than adding a tier to the ready index.
  */
 it('C10A-PS-07 the two tiers become ready separately: the manifest has small sizes covering the whole segment but only half of the original sizes, the pre-export check still counts the original size as missing, and the missing frames cannot get an original size', async () => {
-  const ready = await import(repoUrl('server/ready-index.mjs'));
+  const ready = await import(repoUrl('server/pipelines/ready-index.mjs'));
   assert.equal(ready.READY_KINDS.some((k) => /small/i.test(k)), false, `the ready index does not include small sizes: ${JSON.stringify(ready.READY_KINDS)}`);
   await import(repoUrl('src/testing/registerTs.mjs'));
   const { loadOriginalsIndex } = await import(repoUrl(ORIGINALS_FILE));

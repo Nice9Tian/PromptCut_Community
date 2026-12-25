@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { splitPlan } from '../../render-node/split.mjs';
-import { CARD_LOCK_IDLE_MS } from '../../card-lock.mjs';
+import { CARD_LOCK_IDLE_MS } from '../../pipelines/card-lock.mjs';
 import { createRenderQueue } from '../../render-queue/index.mjs';
 import { createQueueHarness } from '../_helpers/fake-render-queue-env.mjs';
 import { rk, clipsPlan, splitDualGate, idleTakeoverGate, importRepo, gateOpts } from '../_helpers/m7-kit.mjs';

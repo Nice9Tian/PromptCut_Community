@@ -166,7 +166,7 @@ try {
   }
   if (FIDELITY) {
     const { startIsolatedEditor } = await import('./preview-stop-lib.mjs');
-    const { FramePipeline } = await import('../../server/frame-pipeline.mjs');
+    const { FramePipeline } = await import('../../server/pipelines/frame-pipeline.mjs');
     const { bakeFrames } = await import('../../server/bakery/bake.mjs');
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-lottie-fid-'));
     const dev = await startIsolatedEditor({ port: BASE + 5, work });

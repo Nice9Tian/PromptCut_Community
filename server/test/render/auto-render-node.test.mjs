@@ -29,8 +29,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoRenderNodeOffReason, createAutoRenderNode, normalizeBinding, TICKET_MIN_LEFT_MS } from '../../auto-render-node.mjs';
-import { createBindingMemory, createTicketRelay } from '../../render-node-relay.mjs';
+import { autoRenderNodeOffReason, createAutoRenderNode, normalizeBinding, TICKET_MIN_LEFT_MS } from '../../pipelines/auto-render-node.mjs';
+import { createBindingMemory, createTicketRelay } from '../../pipelines/render-node-relay.mjs';
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 /** Well-shaped fake ticket (only checks expiration, does not verify signature) */

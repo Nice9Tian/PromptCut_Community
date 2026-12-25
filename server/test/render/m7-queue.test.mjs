@@ -38,8 +38,8 @@ import * as localNodeModule from '../../render-node/local-node.mjs';
 import * as fingerprintModule from '../../render-node/fingerprint.mjs';
 import { renderQueueModule } from '../../docservice/modules/render-queue.mjs';
 import { normalizeOwner } from '../../auth/protocol.mjs';
-import * as transfer from '../../artifact-transfer.mjs';
-import { CARD_LOCK_IDLE_MS } from '../../card-lock.mjs';
+import * as transfer from '../../pipelines/artifact-transfer.mjs';
+import { CARD_LOCK_IDLE_MS } from '../../pipelines/card-lock.mjs';
 import { createQueueHarness, makeTaskInput, T0 } from '../_helpers/fake-render-queue-env.mjs';
 
 const { createLocalNode } = localNodeModule;
@@ -741,7 +741,7 @@ test('M7Q-A10b in-process: the lock is on the browser but it is still producing 
 });
 
 test('M7Q-D12-E1 executor afterSplit: records split candidates; a plan with a clip manifest writes the layer table once after splitting completes (the host uses the publishLayerMap option)', async () => {
-  const { createPrerenderExecutor } = await import('../../prerender-executor.mjs');
+  const { createPrerenderExecutor } = await import('../../pipelines/prerender-executor.mjs');
   const a = control({ clipId: 'a', contentKey: 'ck-a', count: 30 });
   const entry = entryWith([a]);
   const recorded = [];
@@ -895,7 +895,7 @@ test('M7Q-A10f the splitter copy already exists and the merge response carries l
 
 test('M7Q-D12-P1 the split candidates of the pipeline are persisted to disk: after a restart (new FramePipeline, same store root) candidates are still listed from them', async () => {
   const os = await import('node:os');
-  const { FramePipeline } = await import('../../frame-pipeline.mjs');
+  const { FramePipeline } = await import('../../pipelines/frame-pipeline.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'm7q-split-cand-'));
   try {
     const p1 = Object.create(FramePipeline.prototype);

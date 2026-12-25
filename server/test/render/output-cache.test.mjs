@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sessionHistoryDir } from '../../app-temp.mjs';
+import { sessionHistoryDir } from '../../lib/app-temp.mjs';
 
 import { modelOutputLimit, resolveMaxOutput, usesMaxCompletionTokens, lowerOutputAfter400, swapOutputParamAfter400, UNKNOWN_OUTPUT_TOKENS } from 'promptcut-harness/model-limits';
 import { parsePartialObject, salvageToolCall } from 'promptcut-harness/partial-json';

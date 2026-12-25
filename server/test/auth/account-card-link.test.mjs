@@ -20,7 +20,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountCardEndpoint, accountCardProtocols, cardSyncConnect } from '../../account-card-link.mjs';
+import { accountCardEndpoint, accountCardProtocols, cardSyncConnect } from '../../pipelines/account-card-link.mjs';
 
 const T = (n) => `${'t'.repeat(42)}${n}`;
 
@@ -183,7 +183,7 @@ test('ACL-07 cardSyncConnect: account projects use this endpoint, everything els
 });
 
 test('ACL-08 the bound address of an account project can only be the account cloud\'s document service; probes and integration testing must explicitly allow other origins', async () => {
-  const { accountDocUrlAllowed } = await import('../../account-card-link.mjs');
+  const { accountDocUrlAllowed } = await import('../../pipelines/account-card-link.mjs');
   const opened = { PROMPTCUT_ACCOUNT_CLOUD_ORIGIN: 'https://accounts.example' };
   assert.equal(accountDocUrlAllowed('wss://accounts.example/hosted/', opened), true);
   for (const bad of ['wss://attacker.invalid/hosted/', 'ws://accounts.example/hosted/', 'wss://accounts.example.attacker.invalid/hosted/', 'wss://accounts.example:8443/hosted/',
@@ -197,7 +197,7 @@ test('ACL-08 the bound address of an account project can only be the account clo
 });
 
 test('ACL-09 requests arriving via the stage port are recognized (card code in a stage window must not touch the endpoints that fetch tickets or change bindings)', async () => {
-  const { viaStagePort, STAGE_CLIENT_HEADER, originOk } = await import('../../http-guard.mjs');
+  const { viaStagePort, STAGE_CLIENT_HEADER, originOk } = await import('../../lib/http-guard.mjs');
   // Same-origin request sent by stage window: Origin and Host are both stage ports, originOk cannot
   // block it; identifiable by headers written by proxy
   const stage = { headers: { origin: 'http://127.0.0.1:5191', host: '127.0.0.1:5191', [STAGE_CLIENT_HEADER]: '127.0.0.1' } };

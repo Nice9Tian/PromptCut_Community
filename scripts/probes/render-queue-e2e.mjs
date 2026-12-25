@@ -123,7 +123,7 @@ if (args.announce !== undefined) {
 
 // Dynamically import module under test and mock files on demand:
 // print usage only when arguments are invalid, without crashing due to missing modules
-const here = new URL('.', import.meta.url);
+const here = new URL('./', import.meta.url);
 const [{ createDocEndpoint, transportOf }, { watchServiceEndpoints }, { createLocalNode }, { createArtifactSink }, { createSleepExecutor, snapshotTaskInput }] = await Promise.all([
   import(new URL('../../server/render-node/session-link.mjs', here)),
   import(new URL('../../server/render-node/endpoint.mjs', here)),

@@ -29,8 +29,8 @@ mock.module(new URL('../../bakery/index.mjs', import.meta.url).href, {
   },
 });
 
-const { FramePipeline } = await import('../../frame-pipeline.mjs');
-const { createPrerenderExecutor } = await import('../../prerender-executor.mjs');
+const { FramePipeline } = await import('../../pipelines/frame-pipeline.mjs');
+const { createPrerenderExecutor } = await import('../../pipelines/prerender-executor.mjs');
 const { createRenderQueue } = await import('../../render-queue/index.mjs');
 const { createLocalNode } = await import('../../render-node/local-node.mjs');
 const { describeEnvironment } = await import('../../render-node/fingerprint.mjs');
