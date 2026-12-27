@@ -133,6 +133,14 @@ export interface StreamPlaneRequest {
   over?: true;
   manifest?: StreamManifest;
   blocks?: Record<string, ArrayBuffer>;
+  /**
+   * Prewarm hint (local/embed mode only; omitted for active on-screen planes):
+   * - `"decode"`: upcoming stream within the lookahead window — pre-create a standby `StreamTrack`
+   *   (no DOM `<canvas>` yet) and pre-decode `originFrame` + initial segments.
+   * - `"cache"`: ready stream further away on the timeline — silently warm manifest/init/segments
+   *   into the browser HTTP cache when foreground playback is idle.
+   */
+  warm?: "decode" | "cache";
 }
 
 export interface SettleResult {

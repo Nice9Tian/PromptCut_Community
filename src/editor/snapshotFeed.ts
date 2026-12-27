@@ -103,7 +103,7 @@ import { cardRunStatesGen, cardsRegistryGen, syncedUserCardsGen, getCard } from 
 import { localOnlyClipIds, onlineBrowserMode } from "../render/placeholderHost";
 import { planesWithinBudget, rangesHave, streamPlanesFor, type StreamPlaneRequest } from "../render/streamPlayer";
 import { localStreamPixels, sparseStreamBudget, stageStreamPixels, STREAM_BUDGET_MIN_FPS } from "../render/streamBudget.mjs";
-import { isStreamOrigin, streamSegmentOf } from "../render/streamSegments.mjs";
+import { isStreamOrigin, STREAM_SEGMENT_FRAMES, streamSegmentOf } from "../render/streamSegments.mjs";
 import { streamInputSig, streamSigStale } from "../render/streamInputSig.mjs";
 import { cardCapabilities, clipFrameMode } from "../kernel/frameMode.mjs";
 import { flatPlanProject, isFlatClipId } from "../kernel/cutFlatten.mjs";
@@ -116,6 +116,11 @@ export const SNAPSHOT_DELIVERY_MAX_BYTES = 2 * 1024 * 1024;
 export const SNAPSHOT_DELIVERY_TIMEOUT_MS = 8000;
 /** C4: report at most 8 gaps at a time to the prerender process */
 export const MAX_WANTED = 8;
+/** Lookahead window (seconds) for standby pre-decoding (`warm: "decode"`) of upcoming heavy card streams */
+export const WARM_DECODE_AHEAD_SEC = 4.5;
+/** Timeline window around the playhead (seconds behind / ahead) for low-priority HTTP cache prewarming (`warm: "cache"`) */
+const WARM_CACHE_BEHIND_SEC = 2;
+const WARM_CACHE_AHEAD_SEC = 25;
 
 /**
  * All `stream` layers in the ready index (for a single-card stream the member is the card itself;
@@ -670,6 +675,120 @@ export function setExtraSuppressed(clipIds: readonly string[]): void {
 export function streamPlanesAt(head: Playhead): StreamPlaneRequest[] {
   const feed = planFeed(head);
   return feed.overPlanes.length ? [...feed.streamPlanes, ...feed.overPlanes] : feed.streamPlanes;
+}
+
+const warmPlaneId = (p: { clipIds: readonly string[]; key?: string; plane?: string }) =>
+  `${p.clipIds.join(",")}#${p.key ?? ""}${p.plane === "stage" ? "@stage" : ""}`;
+
+/**
+ * Upcoming and nearby ready streams not yet active at `head.t` (local/embed mode prewarm hints):
+ *
+ *   - **`warm: "decode"` (near-term standby pre-decode)**: ready stream layers whose `originFrame`
+ *     is within `(globalFrame, globalFrame + ceil(WARM_DECODE_AHEAD_SEC * fps)]` and whose segment 0
+ *     is ready (`rangesHave(ranges, 0)`). Budget-trimmed together with non-`over` active planes so
+ *     active on-screen streams always keep priority and leftover decoder slots go to the nearest
+ *     upcoming heavy cards.
+ *   - **`warm: "cache"` (low-priority HTTP cache warm)**: remaining ready stream layers intersecting
+ *     `[max(0, globalFrame - 2s), globalFrame + 25s]`, allowing `StreamPlayer` to silently warm
+ *     their manifests, inits, and segments into browser HTTP cache when foreground playback is idle.
+ *
+ * Pure computation (no fetch, no RPC). Does not alter `streamPlanesFor`, `planFeed`, or
+ * `streamPlanesAt`.
+ */
+export function warmStreamPlanesAt(head: Playhead, activePlanes?: readonly StreamPlaneRequest[]): StreamPlaneRequest[] {
+  const { project, t, sparseOnly } = head;
+  const layers = streamLayers(project);
+  if (!layers.length) return [];
+  const active = activePlanes ?? streamPlanesAt(head);
+  const activeIds = new Set(active.map(warmPlaneId));
+  const fps = Math.max(1, project.fps || 30);
+  const globalFrame = Math.max(0, Math.floor(t * fps + 1e-6));
+  const decodeUntil = globalFrame + Math.ceil(WARM_DECODE_AHEAD_SEC * fps);
+  const cacheFrom = Math.max(0, globalFrame - Math.ceil(WARM_CACHE_BEHIND_SEC * fps));
+  const cacheTo = globalFrame + Math.ceil(WARM_CACHE_AHEAD_SEC * fps);
+  const plan = planDispatch.currentPlan();
+  const localOnly = localOnlyOf(project);
+
+  const clipsById = new Map<string, TrackClip>();
+  for (const tr of flatPlanProject(project).tracks) {
+    if (tr.hidden) continue;
+    for (const clip of tr.clips) {
+      if (!clip.cardId && !clip.nodeId) continue;
+      clipsById.set(clip.id, clip);
+    }
+  }
+
+  const pixelsOf = new Map<string, number | undefined>();
+  for (const l of layers) pixelsOf.set(l.key, l.px);
+
+  const toRequest = (layer: StreamLayer, warm: "decode" | "cache"): StreamPlaneRequest => ({
+    clipIds: [...layer.members],
+    key: layer.key,
+    ranges: layer.ranges.map((r) => [r[0], r[1]] as [number, number]),
+    originFrame: layer.originFrame,
+    ...(layer.plane === "stage" && layer.members.length === 1 ? { plane: "stage" as const } : {}),
+    warm,
+  });
+
+  const eligible: StreamLayer[] = [];
+  for (const layer of layers) {
+    if (!layer.ranges.length) continue;
+    const id = warmPlaneId({ clipIds: layer.members, key: layer.key, plane: layer.plane });
+    if (activeIds.has(id)) continue;
+    if (layer.members.some((cid) => pendingDemote.has(cid))) continue;
+    let ok = true;
+    for (const cid of layer.members) {
+      const clip = clipsById.get(cid);
+      if (!clip) { ok = false; break; }
+      if (isFlatClipId(cid) && !flatStreamable(clip)) { ok = false; break; }
+      if (pipelineAt(plan, cid, clip.start) !== "heavy" && !localOnly.has(cid)) { ok = false; break; }
+    }
+    if (!ok) continue;
+    eligible.push(layer);
+  }
+  if (!eligible.length) return [];
+
+  const decodeCandidates = eligible
+    .filter((l) => l.originFrame > globalFrame && l.originFrame <= decodeUntil && rangesHave(l.ranges, 0))
+    .sort((a, b) => a.originFrame - b.originFrame || a.key.localeCompare(b.key))
+    .map((l) => toRequest(l, "decode"));
+
+  let warmDecode: StreamPlaneRequest[] = [];
+  if (decodeCandidates.length) {
+    const activeDecoded = active.filter((p) => !p.over);
+    const combined = [...activeDecoded, ...decodeCandidates];
+    const admitted = sparseOnly
+      ? planesWithinBudget(combined, STREAM_BUDGET_MIN_FPS, (p) => pixelsOf.get(p.key ?? ""), sparseStreamBudget())
+      : planesWithinBudget(combined, fps, (p) => pixelsOf.get(p.key ?? ""));
+    const activeSet = new Set(activeDecoded);
+    warmDecode = admitted
+      .filter((p) => !activeSet.has(p))
+      .map((p) => (sparseOnly ? { ...p, first: true as const } : p));
+  }
+
+  const warmDecodeIds = new Set(warmDecode.map(warmPlaneId));
+  const warmCache = eligible
+    .filter((l) => {
+      if (warmDecodeIds.has(warmPlaneId({ clipIds: l.members, key: l.key, plane: l.plane }))) return false;
+      let minSeg = Infinity, maxSeg = -Infinity;
+      for (const [lo, hi] of l.ranges) {
+        if (lo < minSeg) minSeg = lo;
+        if (hi > maxSeg) maxSeg = hi;
+      }
+      if (!Number.isFinite(minSeg) || !Number.isFinite(maxSeg)) return false;
+      const startFrame = l.originFrame + minSeg * STREAM_SEGMENT_FRAMES;
+      const endFrame = l.originFrame + (maxSeg + 1) * STREAM_SEGMENT_FRAMES - 1;
+      return endFrame >= cacheFrom && startFrame <= cacheTo;
+    })
+    .sort((a, b) => {
+      const aAhead = a.originFrame >= globalFrame ? 0 : 1;
+      const bAhead = b.originFrame >= globalFrame ? 0 : 1;
+      if (aAhead !== bAhead) return aAhead - bAhead;
+      return Math.abs(a.originFrame - globalFrame) - Math.abs(b.originFrame - globalFrame) || a.key.localeCompare(b.key);
+    })
+    .map((l) => toRequest(l, "cache"));
+
+  return [...warmDecode, ...warmCache];
 }
 
 /**

@@ -26,7 +26,7 @@ import { contentStartOf } from "./timeline/utils";
 import { startAssetTiers, tierHashes, useTierHashes } from "./media/assetTiers";
 import { startTierBackfill } from "./io/mediaUpload";
 import { backfillHooks } from "./sync/backfillUpload";
-import { clearSettled, currentReadyIndex, localOnlyOf, markBaselineReset, noteSettled, pendingDemotes, setCostResolver, setSnapshotArrive, setSnapshotSource, snapshotFeedDebug, stopSnapshotFeed, streamPlanesAt, suppressedAt, syncSnapshotSubscription } from "./snapshotFeed";
+import { clearSettled, currentReadyIndex, localOnlyOf, markBaselineReset, noteSettled, pendingDemotes, setCostResolver, setSnapshotArrive, setSnapshotSource, snapshotFeedDebug, stopSnapshotFeed, streamPlanesAt, suppressedAt, syncSnapshotSubscription, warmStreamPlanesAt } from "./snapshotFeed";
 import { OnlineSnapshotSource, activeOnlineSource, applyReadyMessage, setActiveOnlineSource } from "../render/snapshotSource";
 import { StreamPlaneSender } from "../render/streamPlayer";
 import { notePlayFrame, notePlayRunStart, playingSwapTargets, runPlayingSwap, runSettleSwap, setSwapHost, stageSwapDebug, stageSwapPlayingDebug, stageSwapTrace, swapInFlight } from "./stageSwap";
@@ -1534,7 +1534,9 @@ export function Preview(props: { variant?: "mobile" | "framed" } = {}) {
    *     (`settleLayersAt`), and layers already drawn are no longer hidden by suppression.
    */
   const syncPlanes = useCallback((s: StageRpcClient, head: { project: ReturnType<typeof getState>["project"]; t: number; playing: boolean; single: boolean; sparseOnly: boolean }) => {
-    const planes = streamPlanesAt(head);
+    const activePlanes = streamPlanesAt(head);
+    const warmPlanes = !ONLINE ? warmStreamPlanesAt(head, activePlanes) : [];
+    const planes = warmPlanes.length ? [...activePlanes, ...warmPlanes] : activePlanes;
     /*
      * Online page: stream manifests and bytes are sent to the stage along with the stream plane (see
      * `StreamPlaneSender` at the handshake). When there is a stream plane, the online source's

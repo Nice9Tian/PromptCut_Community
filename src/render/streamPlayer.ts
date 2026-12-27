@@ -104,6 +104,8 @@ export const MIN_FRAMES_PER_STREAM = 3;
 export const DECODER_BUDGET = STREAM_COUNT_BUDGET;
 /** G5: At most 2 in-flight requests per stream */
 export const MAX_INFLIGHT_PER_STREAM = 2;
+/** How many segments ahead of the playhead to prefetch over the network during steady playback (decoupled from the 8-frame decoder pool cap) */
+export const PREFETCH_AHEAD_SEGMENTS = 4;
 /** When this tick's frame cannot be rendered, keep previous frame for at most this many frames (one segment; converted to real ms by stream frame rate) */
 export const HOLD_FRAMES = SEGMENT_FRAMES;
 /** How soon the manifest can be queried again (segments will be replaced: sparse → full density) */
@@ -351,6 +353,8 @@ export interface StreamSource {
   manifest(key: string, signal?: AbortSignal): Promise<StreamManifest>;
   init(key: string, id: string, signal?: AbortSignal): Promise<ArrayBuffer>;
   segment(key: string, file: string, signal?: AbortSignal): Promise<ArrayBuffer>;
+  /** Optional: invalidate any cached manifest for `key` before a forced refresh (e.g. sparse → dense upgrade or missing segment) */
+  invalidateManifest?(key: string): void;
 }
 
 declare global {
@@ -366,23 +370,111 @@ const defaultBase = async (): Promise<string> => {
   return (await import("./prerender.ts")).prerenderBase();
 };
 
+const HTTP_CACHE_MAX_ENTRIES = 128;
+const CACHE_WARM_MAX_SEGMENTS = 64;
+const CACHE_WARM_MAX_BYTES = 48 * 1024 * 1024;
+
+function abortError(): Error {
+  return typeof DOMException !== "undefined" ? new DOMException("Aborted", "AbortError") : Object.assign(new Error("Aborted"), { name: "AbortError" });
+}
+
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const hit = map.get(key);
+  if (hit === undefined) return undefined;
+  map.delete(key);
+  map.set(key, hit);
+  return hit;
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, max = HTTP_CACHE_MAX_ENTRIES): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      (e) => { signal.removeEventListener("abort", onAbort); reject(e); },
+    );
+  });
+}
+
 /** Local mode: direct connection to prerender process `/api/frames/stream/…` (shares source with C3 snapshot bytes) */
 export class HttpStreamSource implements StreamSource {
   private base: () => Promise<string>;
+  private manifestCache = new Map<string, { manifest: StreamManifest; at: number }>();
+  private manifestInflight = new Map<string, Promise<StreamManifest>>();
+  private manifestGen = new Map<string, number>();
+  private initCache = new Map<string, ArrayBuffer>();
+  private initInflight = new Map<string, Promise<ArrayBuffer>>();
   constructor(base: () => Promise<string> = defaultBase) { this.base = base; }
   private async get(path: string, init: RequestInit): Promise<Response> {
     const res = await fetch((await this.base()) + path, init);
     if (!res.ok) throw Object.assign(new Error(`Track stream not ready yet: ${path}`), { status: res.status });
     return res;
   }
+  invalidateManifest(key: string): void {
+    this.manifestCache.delete(key);
+    this.manifestInflight.delete(key);
+    this.manifestGen.set(key, (this.manifestGen.get(key) ?? 0) + 1);
+  }
   async manifest(key: string, signal?: AbortSignal): Promise<StreamManifest> {
-    return (await this.get(`/api/frames/stream/${encodeURIComponent(key)}/manifest`, { cache: "no-store", signal })).json();
+    if (signal?.aborted) throw abortError();
+    const cached = lruGet(this.manifestCache, key);
+    if (cached) return cached.manifest;
+    let work = this.manifestInflight.get(key);
+    if (!work) {
+      const gen = this.manifestGen.get(key) ?? 0;
+      work = this.get(`/api/frames/stream/${encodeURIComponent(key)}/manifest`, { cache: "no-store" })
+        .then((res) => res.json() as Promise<StreamManifest>)
+        .then((m) => {
+          if ((this.manifestGen.get(key) ?? 0) === gen) lruSet(this.manifestCache, key, { manifest: m, at: realNow() });
+          return m;
+        })
+        .finally(() => {
+          if (this.manifestInflight.get(key) === work) this.manifestInflight.delete(key);
+        });
+      this.manifestInflight.set(key, work);
+    }
+    return withAbortSignal(work, signal);
   }
   async init(key: string, id: string, signal?: AbortSignal): Promise<ArrayBuffer> {
-    return (await this.get(`/api/frames/stream/${encodeURIComponent(key)}/init/${encodeURIComponent(id)}`, { cache: "force-cache", signal })).arrayBuffer();
+    if (signal?.aborted) throw abortError();
+    const cacheKey = `${key}/${id}`;
+    const cached = lruGet(this.initCache, cacheKey);
+    if (cached) return cached;
+    let work = this.initInflight.get(cacheKey);
+    if (!work) {
+      work = this.get(`/api/frames/stream/${encodeURIComponent(key)}/init/${encodeURIComponent(id)}`, { cache: "force-cache" })
+        .then((res) => res.arrayBuffer())
+        .then((buf) => {
+          lruSet(this.initCache, cacheKey, buf);
+          return buf;
+        })
+        .finally(() => {
+          if (this.initInflight.get(cacheKey) === work) this.initInflight.delete(cacheKey);
+        });
+      this.initInflight.set(cacheKey, work);
+    }
+    return withAbortSignal(work, signal);
   }
   async segment(key: string, file: string, signal?: AbortSignal): Promise<ArrayBuffer> {
     return (await this.get(`/api/frames/stream/${encodeURIComponent(key)}/seg/${encodeURIComponent(file)}`, { cache: "force-cache", signal })).arrayBuffer();
+  }
+  /** Background HTTP cache prewarm: reads body so the browser persists it to disk cache, then immediately releases the ArrayBuffer */
+  async warmSegment(key: string, file: string, signal?: AbortSignal): Promise<number> {
+    const buf = await this.segment(key, file, signal);
+    return buf.byteLength;
   }
 }
 
@@ -838,7 +930,7 @@ interface SegmentData { buf: ArrayBuffer; samples: SegmentSample[]; init: string
 class StreamTrack {
   readonly id: string;
   plane: StreamPlaneRequest;
-  canvas: HTMLCanvasElement;
+  canvas: HTMLCanvasElement | null;
   private player: StreamPlayer;
   private compositor: PlaneCompositor | null = null;
   manifest: StreamManifest | null = null;
@@ -856,7 +948,9 @@ class StreamTrack {
   private nextFeed: number | null = null;
   private discardBefore = 0;
   private segments = new Map<number, SegmentData>();
-  private fetching = new Map<number, Promise<void>>();
+  private fetching = new Map<number, { promise: Promise<void>; controller: AbortController }>();
+  /** Whether recent `present()` calls advanced forward continuously (+1..+2 frames per tick, i.e. playback rather than scrubbing) */
+  private playingForward = false;
   private lastDrawn: number | null = null;
   /**
    * Another reference to the current picture on the canvas. When the wrapper layer is remounted by
@@ -918,7 +1012,7 @@ class StreamTrack {
   bytesPerFrame = 1920 * 2176 * 1.5;
   stats = { decoded: 0, drawn: 0, holds: 0, blanks: 0, seeks: 0, deferred: 0, standIns: 0, seekMaxMs: 0, errors: 0, maxHeld: 0, lastError: "" };
 
-  constructor(player: StreamPlayer, plane: StreamPlaneRequest, canvas: HTMLCanvasElement) {
+  constructor(player: StreamPlayer, plane: StreamPlaneRequest, canvas: HTMLCanvasElement | null) {
     this.player = player;
     this.plane = plane;
     this.canvas = canvas;
@@ -939,7 +1033,7 @@ class StreamTrack {
    * and height clears them; `PlaneCompositor.draw` positions them itself next time drawing succeeds.
    */
   private placeBlank(bound: StreamRect): void {
-    if (this.lastDrawn !== null) return;
+    if (this.lastDrawn !== null || !this.canvas) return;
     this.ensureCompositor()?.place(bound);
   }
 
@@ -974,7 +1068,11 @@ class StreamTrack {
    */
   get heldCount(): number { return this.frames.size + this.pending + (this.shown && !this.frames.has(this.shown.f) ? 1 : 0); }
 
+  /** Whether this track currently has foreground network requests in flight (used to yield background cache prewarm) */
+  get busy(): boolean { return this.manifestLoading !== null || this.initLoading.size > 0 || this.fetching.size > 0; }
+
   private ensureCompositor(): PlaneCompositor | null {
+    if (!this.canvas) return null;
     if (this.compositor && this.compositor.canvas === this.canvas) return this.compositor;
     try { this.compositor = new PlaneCompositor(this.canvas, this.player.gl); }
     catch (e) { this.compositor = null; this.stats.lastError = String((e as Error)?.message || e); }
@@ -993,7 +1091,9 @@ class StreamTrack {
     this.wakeQueued = true;
     queueMicrotask(() => {
       this.wakeQueued = false;
-      if (!this.disposed && this.wantFrame !== null) this.present(this.wantFrame);
+      if (this.disposed) return;
+      if (this.canvas === null) this.warm();
+      else if (this.wantFrame !== null) this.present(this.wantFrame);
     });
   }
 
@@ -1017,6 +1117,7 @@ class StreamTrack {
     if (this.manifest && !force) return false;
     if (this.manifest && now - this.manifestAt < MANIFEST_REFRESH_MS) return false;
     this.manifestAt = now;
+    if (force) this.bytes.invalidateManifest?.(this.key);
     this.manifestLoading = this.player.source.manifest(this.key)
       .then((m) => {
         if (this.disposed) return;
@@ -1071,25 +1172,73 @@ class StreamTrack {
     this.initLoading.set(id, work);
   }
 
+  /** Abort in-flight segment fetches that have fallen behind `minSeg` so concurrency slots are immediately freed */
+  private abortBehind(minSeg: number): void {
+    for (const [n, entry] of [...this.fetching]) {
+      if (n < minSeg) {
+        this.fetching.delete(n);
+        try { entry.controller.abort(); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  /** Abort all in-flight segment fetches (on dispose or stream switch) */
+  private abortAllFetching(): void {
+    for (const [, entry] of [...this.fetching]) {
+      try { entry.controller.abort(); } catch { /* ignore */ }
+    }
+    this.fetching.clear();
+  }
+
   /** Fetch whole segments; at most 2 in-flight per stream */
   private loadSegment(n: number): void {
     if (this.segments.has(n) || this.fetching.has(n) || this.fetching.size >= MAX_INFLIGHT_PER_STREAM || !this.manifest) return;
     const meta = this.manifest.segments[String(n)];
     if (!meta) return;
-    const work = this.bytes.segment(this.key, meta.file)
+    const controller = new AbortController();
+    const work = this.bytes.segment(this.key, meta.file, controller.signal)
       .then((buf) => {
-        if (this.disposed) return;
+        if (this.disposed || controller.signal.aborted) return;
+        if (this.fetching.get(n)?.controller === controller) this.fetching.delete(n);
         this.segments.set(n, { buf, samples: parseSegment(buf), init: meta.init, file: meta.file, rect: this.manifest?.inits[meta.init]?.rect ?? null });
-        // Keep current segment and one segment before and after; discard others
-        for (const k of [...this.segments.keys()]) if (Math.abs(k - n) > 2) this.segments.delete(k);
+        // Retain window around the current playhead segment so prefetched future segments are not evicted
+        const anchor = this.wantFrame !== null ? this.segmentOf(this.wantFrame) : n;
+        for (const k of [...this.segments.keys()]) {
+          if (k < anchor - 1 || k > anchor + PREFETCH_AHEAD_SEGMENTS + 1) this.segments.delete(k);
+        }
         this.wake();
       })
       .catch(() => {
+        if (this.disposed || controller.signal.aborted) return;
         // Deleted by replacement (G6) or not yet ready: fetch by new manifest next time
         this.loadManifest(true);
       })
-      .finally(() => { this.fetching.delete(n); });
-    this.fetching.set(n, work);
+      .finally(() => {
+        if (this.fetching.get(n)?.controller === controller) this.fetching.delete(n);
+      });
+    this.fetching.set(n, { promise: work, controller });
+  }
+
+  /**
+   * Decoupled network segment prefetch: runs even when the decoder output pool is at its 8-frame
+   * hard limit (`MAX_FRAMES_PER_DECODER`), so upcoming segments arrive before segment boundaries
+   * under high-RTT networks. Respects `MAX_INFLIGHT_PER_STREAM` and does not run during fast scrub.
+   */
+  private prefetchAhead(curSeg: number): void {
+    if (this.disposed || this.firstOnly || !this.manifest) return;
+    const ahead = this.playingForward ? PREFETCH_AHEAD_SEGMENTS : (this.canvas === null ? Math.min(2, PREFETCH_AHEAD_SEGMENTS) : 0);
+    if (ahead <= 0) return;
+    for (let d = 1; d <= ahead; d++) {
+      if (this.fetching.size >= MAX_INFLIGHT_PER_STREAM) break;
+      const s = curSeg + d;
+      if (!rangesHave(this.plane.ranges, s)) continue;
+      const meta = this.manifest.segments[String(s)];
+      if (!meta) { this.loadManifest(true); break; }
+      if (!this.inits.has(meta.init)) this.loadInit(meta.init);
+      const held = this.segments.get(s);
+      if (held && held.file !== meta.file) this.segments.delete(s);
+      if (!this.segments.has(s) && !this.fetching.has(s)) this.loadSegment(s);
+    }
   }
 
   private newDecoder(): VideoDecoder | null {
@@ -1256,6 +1405,7 @@ class StreamTrack {
 
   /** Draw a frame onto the plane (this frame is recorded at project frame `f`) */
   private drawFrame(frame: VideoFrame, f: number): boolean {
+    if (!this.canvas) return false;
     const rect = this.rectOf(f);
     const compositor = this.ensureCompositor();
     if (!rect || !compositor || !this.manifest || !this.planeFits) return false;
@@ -1363,13 +1513,50 @@ class StreamTrack {
   get box(): StreamRect | null { return this.manifest ? this.manifest.tight ?? this.manifest.bound : null; }
 
   /**
+   * Standby pre-decode (no DOM `<canvas>` attached yet): fetch manifest, init, and initial
+   * segments, and pre-decode from `originFrame` into `this.frames` so that the moment the card
+   * enters and a `<canvas>` mounts, `present(originFrame)` draws synchronously with 0 wait.
+   * Does not draw, keeps `lastDrawn = null` (`showing === false`), and never fires miss/blank timers.
+   */
+  warm(): void {
+    if (this.disposed || this.canvas !== null) return;
+    const f = this.origin;
+    const seg = this.segmentOf(f);
+    if (!rangesHave(this.plane.ranges, seg)) return;
+    if (this.wantFrame !== f) {
+      this.wantFrame = f;
+      this.wantAt = realNow();
+    }
+    this.loadManifest();
+    if (!this.manifest) return;
+    const meta = this.manifest.segments[String(seg)];
+    if (!meta) { this.loadManifest(true); return; }
+    if (!this.inits.has(meta.init)) this.loadInit(meta.init);
+    if (this.firstOnly) {
+      if (!this.frames.has(f)) this.feedFirst(seg, f);
+      return;
+    }
+    if (this.nextFeed === null || f < this.discardBefore) {
+      this.seek(f);
+    }
+    this.pump();
+  }
+
+  /**
    * This tick: draw frame F (or keep previous image / clear to transparent when expired), then
    * decode a few frames ahead
    */
   present(f: number): void {
+    if (!this.canvas) { this.warm(); return; }
     // Repeated on the same frame (paused: data arrived, timer fired, or parent page resent stream planes)
-    const again = this.wantFrame === f;
-    if (!again) this.wantAt = realNow();
+    const prevWant = this.wantFrame;
+    const again = prevWant === f;
+    if (!again) {
+      this.wantAt = realNow();
+      if (prevWant !== null) {
+        this.playingForward = f > prevWant && f - prevWant <= 2;
+      }
+    }
     this.wantFrame = f;
     const seg = this.segmentOf(f);
     if (!rangesHave(this.plane.ranges, seg)) {
@@ -1382,10 +1569,14 @@ class StreamTrack {
       this.standIn = null;
       return;
     }
+    const minNeededSeg = this.seekTarget !== null && this.fedSinceSeek > 0 ? Math.min(seg, this.segmentOf(this.seekTarget)) : seg;
+    this.abortBehind(minNeededSeg);
     this.loadManifest();
     if (!this.manifest) { this.miss(); return; }
     const meta = this.manifest.segments[String(seg)];
     if (!meta) { this.loadManifest(true); this.miss(); return; }
+    // Always fetch init in parallel with the segment so slow-network segment downloads cannot starve init
+    if (!this.inits.has(meta.init)) this.loadInit(meta.init);
     if (this.firstOnly) { this.presentFirst(seg); return; }
     /*
      * Question G: previously only re-queried the manifest when a segment was missing or fetch failed:
@@ -1401,8 +1592,10 @@ class StreamTrack {
       if (this.loadManifest(true)) this.manifestDirty = false;
     }
     // Jump backward (earlier than released frames) or jump forward too far (beyond fed segment):
-    // decode again from the IDR of the segment containing the target
-    let far = this.nextFeed === null || f < this.discardBefore || f > this.nextFeed + SEGMENT_FRAMES;
+    // decode again from the IDR of the segment containing the target. Also advance immediately when
+    // playing forward into a newer segment while nothing has been fed from the previous segment yet.
+    let far = this.nextFeed === null || f < this.discardBefore || f > this.nextFeed + SEGMENT_FRAMES
+      || (this.playingForward && this.fedSinceSeek === 0 && this.segmentOf(this.nextFeed) < seg);
     /*
      * Parked on the same frame while the file for this segment in hand has been replaced (sparse →
      * full density): decode this frame again from the new file, and the better result replaces it
@@ -1489,6 +1682,7 @@ class StreamTrack {
     }
     const meta = this.manifest.segments[String(seg)];
     if (!meta) return;
+    if (!this.inits.has(meta.init)) this.loadInit(meta.init);
     const data = this.segments.get(seg);
     // Segment changed files in manifest (sparse → full density): the first frame is the same image, so
     // keep using the existing one if in hand without fetching again
@@ -1620,6 +1814,7 @@ class StreamTrack {
       if (!rangesHave(this.plane.ranges, seg)) break;
       const meta = this.manifest.segments[String(seg)];
       if (!meta) { this.loadManifest(true); break; }
+      if (!this.inits.has(meta.init)) this.loadInit(meta.init);
       const data = this.segments.get(seg);
       // Segment changed files in manifest (sparse → full frame, question G): switch only at segment
       // starts, continue using copy in hand mid-segment (delta frames cannot cross encodings)
@@ -1685,15 +1880,26 @@ class StreamTrack {
       }
       this.nextFeed++;
     }
+    // Network segment prefetch decoupled from the 8-frame decoder pool cap:
+    // - Always runs in steady/ready/standby states (`seekTarget === null`)
+    // - Also pipelines the next segment into the 2nd inflight slot during continuous forward playback
+    //   when the current segment is still downloading (prevents slow-network >500ms livelock)
+    // - Never runs in `firstOnly` mode or during fast scrubbing (`chasing` / unready random seek)
+    const curSeg = this.segmentOf(this.wantFrame);
+    if (!this.firstOnly && (this.seekTarget === null || (this.playingForward && this.fetching.has(curSeg)))) {
+      if (!chasing || this.playingForward) this.prefetchAhead(curSeg);
+    }
   }
 
-  setPlane(plane: StreamPlaneRequest, canvas: HTMLCanvasElement): void {
+  setPlane(plane: StreamPlaneRequest, canvas: HTMLCanvasElement | null): void {
     // Stream changed, or same stream was placed at different frames (first frame changed: decoded
     // frames in hand are indexed by old project frame numbers): start over
     if (plane.key !== this.plane.key || plane.originFrame !== this.plane.originFrame || !!plane.first !== !!this.plane.first) {
       this.firstFailures = 0;
       this.manifest = null;
       this.segments.clear();
+      this.abortAllFetching();
+      this.playingForward = false;
       this.resetDecode();
       this.nextFeed = null;
       this.discardBefore = 0;
@@ -1706,9 +1912,18 @@ class StreamTrack {
     this.plane = plane;
     if (canvas !== this.canvas) {
       this.canvas = canvas;
-      // Wrapper layer remounted (start of stopping frame catch-up) with a new empty canvas: redraw
-      // previous image as is, without waiting for decode
-      if (!this.redraw()) {
+      if (!canvas) {
+        this.compositor?.clear();
+        this.compositor = null;
+        const was = this.lastDrawn;
+        this.lastDrawn = null;
+        this.staleSince = null;
+        this.closeShown();
+        if (was !== null) this.player.noteShowing();
+      } else if (!this.redraw()) {
+        // Wrapper layer remounted (start of stopping frame catch-up) or standby track attached to
+        // a newly mounted canvas: preserve already-decoded `this.frames` so `present()` draws
+        // synchronously in the same tick!
         const was = this.lastDrawn;
         this.lastDrawn = null;
         this.staleSince = null;
@@ -1723,6 +1938,7 @@ class StreamTrack {
 
   dispose(): void {
     this.disposed = true;
+    this.abortAllFetching();
     for (const h of this.frames.values()) h.frame.close();
     this.frames.clear();
     this.closeShown();
@@ -1811,6 +2027,7 @@ class OverPlane {
     if (this.askedAt && now - this.askedAt < MANIFEST_REFRESH_MS) return;
     this.askedAt = now;
     this.loading = true;
+    if (this.manifest) this.player.source.invalidateManifest?.(this.plane.key);
     this.player.source.manifest(this.plane.key)
       .then((m) => { if (!this.disposed) { this.manifest = m; this.player.noteBoxes(); } })
       .catch(() => { /* No manifest yet: placeholders position via old method, re-query after a while */ })
@@ -1834,7 +2051,17 @@ export class StreamPlayer {
   fps = 30;
   private root: () => Element | null;
   private planes: StreamPlaneRequest[] = [];
+  /** Upcoming planes pre-decoding in standby (`warm: "decode"`, no DOM canvas yet) */
+  private warmDecodePlanes: StreamPlaneRequest[] = [];
+  /** Ready planes further along the timeline queued for low-priority HTTP cache warming (`warm: "cache"`) */
+  private warmCachePlanes: StreamPlaneRequest[] = [];
   private tracks = new Map<string, StreamTrack>();
+  private cacheWarmed = new Set<string>();
+  private cacheWarmSegments = 0;
+  private cacheWarmBytes = 0;
+  private cacheWarmRunning = false;
+  private cacheWarmTimer = false;
+  private cacheWarmController: AbortController | null = null;
   private proxy = false;
   private stopped = false;
   private lastFrame: number | null = null;
@@ -1906,7 +2133,9 @@ export class StreamPlayer {
   /** Run the frame requested on the last tick again (shared context restored) */
   private represent(): void {
     if (this.stopped || this.proxy || this.lastFrame === null) return;
-    for (const track of this.tracks.values()) track.present(this.lastFrame);
+    for (const track of this.tracks.values()) {
+      if (track.canvas) track.present(this.lastFrame);
+    }
   }
 
   /**
@@ -1968,27 +2197,70 @@ export class StreamPlayer {
    * `setStreamPlanes` from parent page. Only stores; binds canvas on next `present` (canvas exists
    * only after React commit). `over`: planes exceeding budget this tick (not decoded, only used to
    * fetch position rectangles for placeholders); planes marked `over` in `planes` also count.
+   * `warmDecode` / `warmCache` (or entries marked `warm` inside `planes`): prewarm hints for
+   * standby pre-decoding (`warm: "decode"`) and low-priority HTTP cache warming (`warm: "cache"`).
    */
-  setPlanes(planes: readonly StreamPlaneRequest[], fps: number, over: readonly StreamPlaneRequest[] = []): void {
+  setPlanes(
+    planes: readonly StreamPlaneRequest[],
+    fps: number,
+    over: readonly StreamPlaneRequest[] = [],
+    warmDecode: readonly StreamPlaneRequest[] = [],
+    warmCache: readonly StreamPlaneRequest[] = [],
+  ): void {
     const usable = (p: StreamPlaneRequest) => Array.isArray(p?.clipIds) && p.clipIds.length > 0 && typeof p.key === "string" && !!p.key && isStreamOrigin(p.originFrame);
     this.setOver([...over, ...planes.filter((p) => p?.over)].filter(usable));
-    const list = planes.filter((p) => usable(p) && !p.over);
+    const activeList = planes.filter((p) => usable(p) && !p.over && !p.warm);
+    const activeIds = new Set(activeList.map(planeId));
+    const decodeList = [...warmDecode, ...planes.filter((p) => p?.warm === "decode")]
+      .filter((p) => usable(p) && !p.over && !activeIds.has(planeId(p)));
+    const decodeIds = new Set(decodeList.map(planeId));
+    const cacheList = [...warmCache, ...planes.filter((p) => p?.warm === "cache")]
+      .filter((p) => usable(p) && !p.over && !activeIds.has(planeId(p)) && !decodeIds.has(planeId(p)));
     // Online page: take chunks pushed with planes first (discard unused old chunks immediately), planes
     // themselves do not retain bytes
-    this.pushed.accept(list);
-    this.planes = list.map((p) => {
+    this.pushed.accept(activeList);
+    const stripBlocks = (p: StreamPlaneRequest): StreamPlaneRequest => {
       if (!p.blocks) return p;
       const { blocks: _blocks, ...rest } = p;
       return rest;
-    });
+    };
+    this.planes = activeList.map(stripBlocks);
+    this.warmDecodePlanes = decodeList.map(stripBlocks);
+    this.warmCachePlanes = cacheList.map(stripBlocks);
     this.fps = Math.max(1, fps || 30);
     this.stopped = false;
     // Close unneeded streams immediately (decoders, held VideoFrames): when paused parent page sends
     // an empty table, next tick might not come
-    const keep = new Set(this.planes.map(planeId));
+    const keep = new Set([...this.planes.map(planeId), ...this.warmDecodePlanes.map(planeId)]);
     for (const [id, track] of this.tracks) {
       if (!keep.has(id)) { track.dispose(); this.tracks.delete(id); }
     }
+    this.scheduleCacheWarm();
+  }
+
+  /**
+   * Synchronously promote standby `warm: "decode"` planes into active `planes` on the exact entry
+   * beat (before `flushSync` mounts their `<canvas>` and `present()` binds them), preserving their
+   * already-decoded `StreamTrack` frames with zero RPC round-trip lag.
+   */
+  promoteWarm(planes: readonly StreamPlaneRequest[]): void {
+    if (!planes.length) return;
+    const promotedIds = new Set<string>();
+    const existingIds = new Set(this.planes.map(planeId));
+    const nextPlanes = [...this.planes];
+    for (const p of planes) {
+      if (!Array.isArray(p?.clipIds) || !p.clipIds.length || typeof p.key !== "string" || !p.key || !isStreamOrigin(p.originFrame)) continue;
+      const { warm: _warm, blocks: _blocks, ...active } = p;
+      const id = planeId(active);
+      promotedIds.add(id);
+      if (!existingIds.has(id)) {
+        existingIds.add(id);
+        nextPlanes.push(active);
+      }
+    }
+    if (!promotedIds.size) return;
+    this.planes = nextPlanes;
+    this.warmDecodePlanes = this.warmDecodePlanes.filter((p) => !promotedIds.has(planeId(p)));
   }
 
   /**
@@ -1997,7 +2269,12 @@ export class StreamPlayer {
    */
   setProxy(on: boolean): void {
     this.proxy = !!on;
-    if (this.proxy) this.disposeAll();
+    if (this.proxy) {
+      this.stopCacheWarm();
+      this.disposeAll();
+    } else {
+      this.scheduleCacheWarm();
+    }
   }
 
   /**
@@ -2039,13 +2316,22 @@ export class StreamPlayer {
    * Match planes to canvases: create streams for new ones, close gone ones. Over-budget planes were
    * already marked `over` by the parent page and are not in `this.planes` (`setPlanes`);
    * here we only guard the hard upper limit on the count once more.
+   * Standby `warm: "decode"` planes share the remaining count budget after active planes and run
+   * without a DOM `<canvas>` until the card enters.
    */
   private sync(): void {
-    const want = new Map<string, { plane: StreamPlaneRequest; canvas: HTMLCanvasElement }>();
-    for (const plane of planesWithinBudget(this.planes, this.fps, STAGE_PLANE_PIXELS)) {
-      const canvas = this.canvasOf(plane);
-      if (!canvas) continue;
-      want.set(planeId(plane), { plane, canvas });
+    const activeIds = new Set(this.planes.map(planeId));
+    const combined = this.warmDecodePlanes.length ? [...this.planes, ...this.warmDecodePlanes] : this.planes;
+    const want = new Map<string, { plane: StreamPlaneRequest; canvas: HTMLCanvasElement | null }>();
+    for (const plane of planesWithinBudget(combined, this.fps, STAGE_PLANE_PIXELS)) {
+      const id = planeId(plane);
+      if (activeIds.has(id)) {
+        const canvas = this.canvasOf(plane);
+        if (!canvas) continue;
+        want.set(id, { plane, canvas });
+      } else {
+        want.set(id, { plane, canvas: null });
+      }
     }
     for (const [id, track] of this.tracks) {
       if (!want.has(id)) { track.dispose(); this.tracks.delete(id); }
@@ -2054,6 +2340,123 @@ export class StreamPlayer {
       const track = this.tracks.get(id);
       if (track) track.setPlane(plane, canvas);
       else this.tracks.set(id, new StreamTrack(this, plane, canvas));
+    }
+  }
+
+  /** Whether any foreground `StreamTrack` currently has network requests in flight */
+  private foregroundBusy(): boolean {
+    for (const track of this.tracks.values()) if (track.busy) return true;
+    return false;
+  }
+
+  private stopCacheWarm(): void {
+    if (this.cacheWarmController) {
+      try { this.cacheWarmController.abort(); } catch { /* ignore */ }
+      this.cacheWarmController = null;
+    }
+    this.cacheWarmRunning = false;
+  }
+
+  /**
+   * Low-priority single-concurrency background prewarmer for `HttpStreamSource` (local/embed mode):
+   * warms manifest + init (into `HttpStreamSource` memory cache) and ready segments (into browser
+   * HTTP disk cache via `force-cache`, dropping the ArrayBuffer immediately). Always yields while
+   * any foreground `StreamTrack` request is in flight, and stops once session limits are reached.
+   */
+  private scheduleCacheWarm(delayMs = 40): void {
+    if (this.stopped || this.proxy || this.cacheWarmRunning || this.cacheWarmTimer) return;
+    if (!(this.source instanceof HttpStreamSource)) return;
+    if (this.cacheWarmSegments >= CACHE_WARM_MAX_SEGMENTS || this.cacheWarmBytes >= CACHE_WARM_MAX_BYTES) return;
+    if (!this.planes.length && !this.warmDecodePlanes.length && !this.warmCachePlanes.length) return;
+    this.cacheWarmTimer = true;
+    realTimeout(() => {
+      this.cacheWarmTimer = false;
+      void this.runCacheWarm();
+    }, delayMs);
+  }
+
+  private async runCacheWarm(): Promise<void> {
+    if (this.stopped || this.proxy || this.cacheWarmRunning) return;
+    if (!(this.source instanceof HttpStreamSource)) return;
+    if (this.cacheWarmSegments >= CACHE_WARM_MAX_SEGMENTS || this.cacheWarmBytes >= CACHE_WARM_MAX_BYTES) return;
+    if (this.foregroundBusy()) {
+      this.scheduleCacheWarm(150);
+      return;
+    }
+    const http = this.source;
+    const controller = new AbortController();
+    this.cacheWarmController = controller;
+    this.cacheWarmRunning = true;
+    const { signal } = controller;
+    try {
+      const candidates = [...this.planes, ...this.warmDecodePlanes, ...this.warmCachePlanes];
+      const seenKeys = new Set<string>();
+      for (const plane of candidates) {
+        if (this.stopped || this.proxy || signal.aborted) return;
+        if (this.cacheWarmSegments >= CACHE_WARM_MAX_SEGMENTS || this.cacheWarmBytes >= CACHE_WARM_MAX_BYTES) return;
+        if (plane.manifest || !plane.key || seenKeys.has(plane.key)) continue;
+        seenKeys.add(plane.key);
+        if (this.foregroundBusy()) {
+          this.scheduleCacheWarm(150);
+          return;
+        }
+        let manifest: StreamManifest;
+        try {
+          manifest = await http.manifest(plane.key, signal);
+        } catch {
+          continue;
+        }
+        if (this.stopped || this.proxy || signal.aborted) return;
+        const startSeg = this.lastFrame !== null && isStreamOrigin(plane.originFrame) && !plane.warm
+          ? Math.max(0, streamSegmentOf(this.lastFrame, plane.originFrame))
+          : 0;
+        const segNums: number[] = [];
+        for (const [lo, hi] of plane.ranges ?? []) {
+          const from = Math.max(lo, startSeg);
+          for (let s = from; s <= hi && segNums.length < CACHE_WARM_MAX_SEGMENTS * 2; s++) segNums.push(s);
+          if (segNums.length >= CACHE_WARM_MAX_SEGMENTS * 2) break;
+        }
+        for (const s of segNums) {
+          if (this.stopped || this.proxy || signal.aborted) return;
+          if (this.cacheWarmSegments >= CACHE_WARM_MAX_SEGMENTS || this.cacheWarmBytes >= CACHE_WARM_MAX_BYTES) return;
+          const meta = manifest.segments?.[String(s)];
+          if (!meta) continue;
+          const segId = `${plane.key}/seg/${meta.file}`;
+          if (this.cacheWarmed.has(segId)) continue;
+          if (this.foregroundBusy()) {
+            this.scheduleCacheWarm(150);
+            return;
+          }
+          try {
+            await http.init(plane.key, meta.init, signal);
+          } catch {
+            continue;
+          }
+          if (this.stopped || this.proxy || signal.aborted) return;
+          if (this.foregroundBusy()) {
+            this.scheduleCacheWarm(150);
+            return;
+          }
+          try {
+            const bytes = await http.warmSegment(plane.key, meta.file, signal);
+            this.cacheWarmed.add(segId);
+            this.cacheWarmSegments++;
+            this.cacheWarmBytes += bytes;
+          } catch {
+            continue;
+          }
+          // Polite pacing: warm one segment at a time and yield to the event loop before the next
+          if (!this.stopped && !this.proxy && !signal.aborted) {
+            this.cacheWarmRunning = false;
+            if (this.cacheWarmController === controller) this.cacheWarmController = null;
+            this.scheduleCacheWarm(30);
+            return;
+          }
+        }
+      }
+    } finally {
+      this.cacheWarmRunning = false;
+      if (this.cacheWarmController === controller) this.cacheWarmController = null;
     }
   }
 
@@ -2068,12 +2471,16 @@ export class StreamPlayer {
     const f = Math.max(0, Math.round(sec * this.fps + 1e-6));
     const moved = this.lastFrame !== f;
     this.lastFrame = f;
-    for (const track of this.tracks.values()) track.present(f);
+    for (const track of this.tracks.values()) {
+      if (track.canvas) track.present(f);
+      else track.warm();
+    }
     if (this.over.size) {
       for (const o of new Set(this.over.values())) o.tick(f);
       // Playhead entered the next segment; position rectangle may have changed
       if (moved) this.noteBoxes();
     }
+    this.scheduleCacheWarm();
   }
 
   /**
@@ -2094,7 +2501,10 @@ export class StreamPlayer {
   /** `setRole('back')`: stop, `close()` all `VideoFrame`, clear canvas (item 3 in E0 complete cleanup) */
   stop(): void {
     this.stopped = true;
+    this.stopCacheWarm();
     this.planes = [];
+    this.warmDecodePlanes = [];
+    this.warmCachePlanes = [];
     this.disposeAll();
     for (const o of this.over.values()) o.disposed = true;
     this.over = new Map();
@@ -2139,7 +2549,7 @@ export class StreamPlayer {
    */
   boxOf(clipId: string): StreamRect | null {
     for (const track of this.tracks.values()) {
-      if (!stagePlane(track.plane) && track.plane.clipIds[0] === clipId) return track.box;
+      if (track.canvas && !stagePlane(track.plane) && track.plane.clipIds[0] === clipId) return track.box;
     }
     return null;
   }
@@ -2191,6 +2601,9 @@ export class StreamPlayer {
    * `present` every tick based on this: position rectangles change with the playhead).
    */
   get hasOver(): boolean { return this.over.size > 0; }
+
+  /** Standby warm-decode or cache-warm planes exist (host should still call `present` even when no active plane is on screen yet) */
+  get hasWarm(): boolean { return this.warmDecodePlanes.length > 0 || this.warmCachePlanes.length > 0; }
 
   /** Decoded frame bytes currently held (checked by the acceptance check "total decoded frame memory ≤ 80 MB") */
   heldBytes(): number {

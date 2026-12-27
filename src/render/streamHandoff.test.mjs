@@ -1,0 +1,570 @@
+/**
+ * Regression tests for prerender card-handoff and high-bitrate slow-network playback fixes:
+ *
+ *   1. Slow network (>500ms per request, 30fps continuous playback): parallel `init` + `segment`
+ *      loading prevents `init` starvation/livelock; stale in-flight segment requests behind the
+ *      playhead are aborted via AbortSignal without triggering spurious manifest refreshes;
+ *      playback catches up and renders frames smoothly.
+ *   2. Segment prefetch decoupled from `MAX_FRAMES_PER_DECODER` (8 frames): in steady playback
+ *      (`seekTarget === null`), future segments `seg + 1 .. seg + PREFETCH_AHEAD_SEGMENTS` are
+ *      prefetched even when the decoder pool is full at 8 frames, while fast scrub still avoids
+ *      fetching skipped intermediate segments.
+ *   3. Cross-card standby pre-decode (`warm: "decode"`) → zero-wait synchronous first-beat draw
+ *      on handoff + `HttpStreamSource` `manifest`/`init` memory cache & forced invalidation +
+ *      `warmStreamPlanesAt` near-term decode vs far-term cache classification without altering
+ *      `streamPlanesAt`.
+ *
+ * Run: node --experimental-test-module-mocks --test src/render/streamHandoff.test.mjs
+ */
+import { srcUrl } from "../testing/registerTs.mjs";
+import { test, mock, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+
+globalThis.window = globalThis;
+
+let mockPlan = { segments: [] };
+mock.module(srcUrl("editor/planDispatch.ts"), { exports: { currentPlan: () => mockPlan } });
+mock.module(srcUrl("render/dataMirror.ts"), { exports: { mirrorKey: () => ({ session: "handoff-s", localRev: 1 }), pushWanted: () => {} } });
+
+const {
+  StreamPlayer,
+  HttpStreamSource,
+  frameOfTimestamp,
+  SEGMENT_FRAMES,
+  MAX_FRAMES_PER_DECODER,
+  MAX_INFLIGHT_PER_STREAM,
+  PREFETCH_AHEAD_SEGMENTS,
+  MANIFEST_REFRESH_MS,
+} = await import(srcUrl("render/streamPlayer.ts"));
+const { buildStreamInit, buildStreamSegment } = await import(srcUrl("render/streamMux.ts"));
+const { streamSegmentFrameCount, streamSegmentSpan } = await import(srcUrl("render/streamSegments.mjs"));
+const feed = await import(srcUrl("editor/snapshotFeed.ts"));
+
+const FPS = 30;
+const AVCC = Uint8Array.from([1, 0x64, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x1f, 0x01, 0x00, 0x03, 0x68, 0xee, 0x3c]);
+const INIT_ID = "i".repeat(16);
+
+/* ---------------------------------------------------------------- Fake clock */
+
+let now = 1_000_000;
+let timers = [];
+globalThis.__pcRealNow = () => now;
+globalThis.__pcRealSetTimeout = (fn, ms = 0) => {
+  const entry = { at: now + ms, fn };
+  timers.push(entry);
+  return timers.length;
+};
+const flush = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+async function advance(ms) {
+  const until = now + ms;
+  for (;;) {
+    const due = timers.filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0];
+    if (!due) break;
+    timers = timers.filter((t) => t !== due);
+    now = Math.max(now, due.at);
+    due.fn();
+    await flush(3);
+  }
+  now = until;
+}
+async function until(fn, label, rounds = 400) {
+  for (let i = 0; i < rounds; i++) {
+    if (fn()) return;
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(`Timed out waiting for: ${label}`);
+}
+
+/* ---------------------------------------------------------------- Fake decoder & canvases */
+
+const frames = { open: 0, maxOpen: 0 };
+const decoders = [];
+const decoderGate = { hold: false };
+
+class FakeDecoder {
+  constructor({ output }) {
+    this.output = output;
+    this.state = "unconfigured";
+    this.gen = 0;
+    this.queue = [];
+    this.draining = false;
+    this.needKey = true;
+    this.prev = null;
+    this.chainOk = false;
+    this.resets = 0;
+    this.fed = [];
+    decoders.push(this);
+  }
+  get decodeQueueSize() { return this.queue.length; }
+  configure() { this.state = "configured"; this.needKey = true; this.prev = null; this.gen++; this.queue = []; }
+  reset() { this.state = "unconfigured"; this.resets++; this.gen++; this.queue = []; }
+  close() { this.state = "closed"; this.gen++; this.queue = []; }
+  decode(chunk) {
+    if (this.state !== "configured") throw new Error("not configured");
+    if (this.needKey && chunk.type !== "key") throw new Error("A key frame is required after configure() or flush()");
+    const f = frameOfTimestamp(chunk.timestamp, FPS);
+    if (chunk.type === "key") this.chainOk = true;
+    else if (this.prev === null || f !== this.prev + 1) this.chainOk = false;
+    this.needKey = false;
+    this.prev = f;
+    this.fed.push({ frame: f, segment: chunk.data[1], sample: chunk.data[2], file: chunk.data[3], key: chunk.type === "key" });
+    this.queue.push({ gen: this.gen, timestamp: chunk.timestamp, intact: this.chainOk, mark: [chunk.data[1], chunk.data[2], chunk.data[3]] });
+    this.drain();
+  }
+  drain() {
+    if (this.draining) return;
+    this.draining = true;
+    const step = () => {
+      if (decoderGate.hold) { setImmediate(step); return; }
+      const next = this.queue.shift();
+      if (!next) { this.draining = false; return; }
+      if (next.gen === this.gen) this.output(makeFrame(next));
+      setImmediate(step);
+    };
+    setImmediate(step);
+  }
+}
+
+function makeFrame(info) {
+  const body = { timestamp: info.timestamp, intact: info.intact, mark: info.mark, displayHeight: 144, codedHeight: 144 };
+  const handle = () => {
+    let closed = false;
+    frames.open++;
+    frames.maxOpen = Math.max(frames.maxOpen, frames.open);
+    return { ...body, close() { if (!closed) { closed = true; frames.open--; } }, clone() { return handle(); } };
+  };
+  return handle();
+}
+
+globalThis.VideoDecoder = FakeDecoder;
+globalThis.EncodedVideoChunk = class {
+  constructor(o) {
+    this.type = o.type;
+    this.timestamp = o.timestamp;
+    this.duration = o.duration;
+    this.data = Uint8Array.from(o.data);
+  }
+};
+globalThis.CSS = { escape: (s) => s };
+
+const sharedGl = { last: null };
+const glProxy = (extra) => new Proxy({
+  getShaderParameter: () => true, getProgramParameter: () => true, createShader: () => ({}), createProgram: () => ({}),
+  createBuffer: () => ({}), createTexture: () => ({}), getAttribLocation: () => 0, getUniformLocation: () => ({}), getExtension: () => null,
+  ...extra,
+}, { get: (t, k) => (k in t ? t[k] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 0 : () => {}) });
+
+globalThis.OffscreenCanvas = class {
+  constructor(w, h) { this.width = w; this.height = h; }
+  addEventListener() {}
+  getContext() { return glProxy({ isContextLost: () => false, texImage2D: (...a) => { sharedGl.last = a[a.length - 1]; } }); }
+};
+
+function fakeCanvas(clipId = "a") {
+  const canvas = {
+    draws: [], clears: 0, width: 0, height: 0, isConnected: true,
+    parentElement: { getAttribute: (k) => (k === "data-pc-clip" ? clipId : null), querySelector: () => null },
+    style: { props: {}, getPropertyValue(k) { return this.props[k] ?? ""; }, setProperty(k, v) { this.props[k] = v; } },
+  };
+  const ctx = glProxy({ drawImage: () => { canvas.draws.push(sharedGl.last); }, clearRect: () => { canvas.clears++; } });
+  canvas.getContext = () => ctx;
+  return canvas;
+}
+
+/* ---------------------------------------------------------------- Stream fixture helpers */
+
+function buildStreamBytes(firstFrame, lastFrame, { clipId = "a", key = "K", stride = 1 } = {}) {
+  const { originFrame, lastSegment } = streamSegmentSpan(firstFrame, lastFrame);
+  const init = buildStreamInit({ width: 64, height: 144, fps: FPS, avcC: AVCC });
+  const files = new Map();
+  const segments = {};
+  const countOf = (n) => streamSegmentFrameCount(n, originFrame, lastFrame);
+  for (let n = 0; n <= lastSegment; n++) {
+    const file = `${n}-s${stride}.m4s`;
+    const samples = Array.from({ length: countOf(n) }, (_, i) => ({
+      data: Uint8Array.from([0xab, n, Math.floor(i / stride) * stride, stride]),
+      isSync: i === 0,
+    }));
+    files.set(file, buildStreamSegment({ sequence: n + 1, baseDecodeTime: n * SEGMENT_FRAMES, samples }));
+    segments[n] = { init: INIT_ID, file, stride, samples: countOf(n) };
+  }
+  const manifest = {
+    streamKey: key, kind: "card", plane: "local", clipIds: [clipId], fps: FPS, segmentFrames: SEGMENT_FRAMES, originFrame,
+    bound: { x: 0, y: 0, w: 64, h: 64 }, tight: null,
+    inits: { [INIT_ID]: { codec: "avc1.64001f", width: 64, height: 144, rect: { x: 0, y: 0, w: 64, h: 64 } } },
+    segments,
+  };
+  const copy = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  return {
+    originFrame, lastSegment, manifest, init, files, copy,
+    plane: { clipIds: [clipId], key, ranges: [[0, lastSegment]], originFrame },
+    densify(n) {
+      const file = `${n}-s1.m4s`;
+      const samples = Array.from({ length: countOf(n) }, (_, i) => ({
+        data: Uint8Array.from([0xab, n, i, 1]),
+        isSync: i === 0,
+      }));
+      files.set(file, buildStreamSegment({ sequence: n + 1, baseDecodeTime: n * SEGMENT_FRAMES, samples }));
+      this.manifest = { ...this.manifest, segments: { ...this.manifest.segments, [n]: { init: INIT_ID, file, stride: 1, samples: countOf(n) } } };
+    },
+  };
+}
+
+/** Delayed promise driven by the fake clock (`__pcRealSetTimeout`) and cancellable via AbortSignal */
+function delayedValue(ms, valueFn, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    globalThis.__pcRealSetTimeout(() => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve(valueFn());
+    }, ms);
+  });
+}
+
+let origFetch;
+beforeEach(() => {
+  origFetch = globalThis.fetch;
+  now = 1_000_000;
+  timers = [];
+  frames.open = 0;
+  frames.maxOpen = 0;
+  decoders.length = 0;
+  decoderGate.hold = false;
+  sharedGl.last = null;
+  mockPlan = { segments: [] };
+  feed.resetSnapshotFeed();
+});
+
+afterEach(() => {
+  globalThis.fetch = origFetch;
+});
+
+/* ======================================================================== *
+ * Test 1: Slow network (>500ms RTT) parallel init+segment, stale abort, anti-livelock
+ * ======================================================================== */
+
+test("Test 1 (slow network >500ms RTT): init and segment load in parallel without starvation, stale behind-playhead requests abort to free slots, and 30fps playback catches up and draws", async () => {
+  const fixture = buildStreamBytes(0, 149); // 10 segments (5.0s at 30fps)
+  const RTT_MS = 580; // Exceeds 1 segment duration (500ms)
+  const events = [];
+  const abortedFiles = [];
+  let manifestCalls = 0;
+  let initCalls = 0;
+  let maxConcurrentSegments = 0;
+  let inflightSegments = 0;
+
+  const source = {
+    async manifest(_key, signal) {
+      manifestCalls++;
+      events.push({ at: now, kind: "manifest-start" });
+      return delayedValue(RTT_MS, () => {
+        events.push({ at: now, kind: "manifest-done" });
+        return { ...fixture.manifest, segments: { ...fixture.manifest.segments } };
+      }, signal);
+    },
+    async init(_key, id, signal) {
+      initCalls++;
+      events.push({ at: now, kind: "init-start", id });
+      return delayedValue(RTT_MS, () => {
+        events.push({ at: now, kind: "init-done", id });
+        return fixture.copy(fixture.init);
+      }, signal);
+    },
+    async segment(_key, file, signal) {
+      let active = true;
+      const finish = () => { if (active) { active = false; inflightSegments--; } };
+      inflightSegments++;
+      maxConcurrentSegments = Math.max(maxConcurrentSegments, inflightSegments);
+      events.push({ at: now, kind: "seg-start", file });
+      const onAbort = () => { abortedFiles.push(file); finish(); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        return await delayedValue(RTT_MS, () => {
+          events.push({ at: now, kind: "seg-done", file });
+          return fixture.copy(fixture.files.get(file));
+        }, signal);
+      } finally {
+        finish();
+        signal?.removeEventListener("abort", onAbort);
+      }
+    },
+  };
+
+  const canvas = fakeCanvas("a");
+  const root = { querySelector: () => canvas, contains: (el) => el === canvas };
+  const player = new StreamPlayer({ root: () => root, source });
+  player.setPlanes([fixture.plane], FPS);
+
+  // Advance playhead continuously at 30fps for 4.0s (120 frames)
+  const drawnAt = [];
+  for (let f = 0; f < 120; f++) {
+    player.present(f / FPS);
+    await flush(4);
+    const t = player.diag().tracks[0];
+    if (t?.lastDrawn !== null && t?.lastDrawn !== undefined) drawnAt.push({ f, drawn: t.lastDrawn });
+    await advance(1000 / FPS);
+  }
+
+  // 1. init was requested immediately in parallel with the first segment (not starved behind segment downloads)
+  assert.equal(initCalls, 1, "init should be fetched once");
+  const firstInitStart = events.find((e) => e.kind === "init-start");
+  const firstSegStart = events.find((e) => e.kind === "seg-start");
+  assert.ok(firstInitStart && firstSegStart, "both init and segment fetches started");
+  assert.equal(firstInitStart.at, firstSegStart.at, "init started in parallel at the exact same timestamp as the first segment");
+
+  // 2. Stale segment(s) that fell behind the playhead were aborted to free concurrency slots,
+  //    and those aborts did NOT trigger spurious manifest refreshes
+  assert.ok(abortedFiles.length >= 1, `stale segment request behind playhead should be aborted, got: ${JSON.stringify(abortedFiles)}`);
+  assert.equal(manifestCalls, 1, "aborted stale segment must not trigger spurious loadManifest(true)");
+  assert.ok(maxConcurrentSegments <= MAX_INFLIGHT_PER_STREAM, `in-flight segments (${maxConcurrentSegments}) stay within MAX_INFLIGHT_PER_STREAM (${MAX_INFLIGHT_PER_STREAM})`);
+
+  // 3. Playback recovered from the slow start and drew frames continuously (no livelock!)
+  assert.ok(drawnAt.length >= 60, `expected continuous rendered frames after catch-up, got ${drawnAt.length}`);
+  const tail = drawnAt.slice(-15);
+  assert.ok(tail.every((d) => d.f - d.drawn <= 1), `steady-state playback should stay caught up (tail: ${JSON.stringify(tail.slice(-5))})`);
+  assert.ok(frames.maxOpen <= MAX_FRAMES_PER_DECODER + 2, `decoder frame pool bounded (maxOpen=${frames.maxOpen})`);
+
+  player.stop();
+  assert.equal(frames.open, 0);
+});
+
+/* ======================================================================== *
+ * Test 2: Segment prefetch decoupled from 8-frame decoder pool cap + fast scrub preserved
+ * ======================================================================== */
+
+test("Test 2 (prefetch decoupled from 8-frame decoder cap): prefetches seg+1..seg+K while decoder holds MAX_FRAMES_PER_DECODER=8, without breaking fast scrub", async () => {
+  const fixture = buildStreamBytes(0, 149); // 10 segments (0..9)
+  const asked = [];
+  const source = {
+    manifest: async () => ({ ...fixture.manifest, segments: { ...fixture.manifest.segments } }),
+    init: async () => fixture.copy(fixture.init),
+    segment: async (_key, file) => { asked.push(file); return fixture.copy(fixture.files.get(file)); },
+  };
+  const canvas = fakeCanvas("a");
+  const root = { querySelector: () => canvas, contains: (el) => el === canvas };
+  const player = new StreamPlayer({ root: () => root, source });
+  player.setPlanes([fixture.plane], FPS);
+
+  // Enter steady forward playback at frame 0 -> frame 1 (still 14 frames away from segment 1 boundary!)
+  player.present(0 / FPS);
+  await until(() => player.diag().tracks[0]?.lastDrawn === 0, "frame 0 drawn");
+  player.present(1 / FPS);
+  await until(() => player.diag().tracks[0]?.lastDrawn === 1, "frame 1 drawn");
+  await flush(20);
+
+  const track = player.diag().tracks[0];
+  assert.equal(track.seekTarget, null, "steady playback state (seekTarget === null)");
+  assert.equal(track.held, MAX_FRAMES_PER_DECODER, "decoder pool is full at MAX_FRAMES_PER_DECODER (8 frames)");
+  assert.ok(track.nextFeed < SEGMENT_FRAMES, `decoder is still inside segment 0 (nextFeed=${track.nextFeed}), yet network prefetch already ran ahead`);
+  for (let d = 1; d <= PREFETCH_AHEAD_SEGMENTS; d++) {
+    assert.ok(asked.includes(`${d}-s1.m4s`), `segment ${d} should be prefetched ahead of time (asked=${JSON.stringify(asked)})`);
+    assert.ok(track.segments.includes(d), `prefetched segment ${d} should remain retained in track.segments (${JSON.stringify(track.segments)})`);
+  }
+
+  // Now verify fast scrub still skips intermediate segments while decoder is holding an in-flight seek
+  asked.length = 0;
+  decoderGate.hold = true;
+  player.present(100 / FPS); // segment 6
+  await until(() => decoders[0].fed.some((c) => c.segment === 6), "segment 6 fed");
+  player.present(115 / FPS); // segment 7 (passed over)
+  player.present(138 / FPS); // segment 9 (final target)
+  await flush(6);
+  decoderGate.hold = false;
+  await until(() => player.diag().tracks[0]?.lastDrawn === 138, "frame 138 drawn");
+  assert.ok(!asked.includes("7-s1.m4s"), `skipped intermediate segment 7 must not be fetched during fast drag (asked=${JSON.stringify(asked)})`);
+  assert.ok(asked.includes("6-s1.m4s") && asked.includes("9-s1.m4s"));
+
+  player.stop();
+  assert.equal(frames.open, 0);
+});
+
+/* ======================================================================== *
+ * Test 3A: Standby warm: "decode" pre-decode → synchronous first-beat draw on handoff
+ * ======================================================================== */
+
+test("Test 3A (standby warm: 'decode' → synchronous entry handoff): pre-decodes originFrame without DOM canvas, stays hidden from showingClips, then draws synchronously on the entry beat", async () => {
+  const fixture = buildStreamBytes(120, 209, { clipId: "cardB", key: "KB" }); // starts at 4.0s (frame 120)
+  const asked = [];
+  const source = {
+    manifest: async () => ({ ...fixture.manifest, segments: { ...fixture.manifest.segments } }),
+    init: async () => fixture.copy(fixture.init),
+    segment: async (_key, file) => { asked.push(file); return fixture.copy(fixture.files.get(file)); },
+  };
+
+  let mountedCanvas = null;
+  const root = {
+    querySelector: (sel) => (mountedCanvas && sel.includes("cardB") ? mountedCanvas : null),
+    contains: (el) => el === mountedCanvas,
+  };
+  let showingChanges = 0;
+  const player = new StreamPlayer({ root: () => root, source, onShowingChange: () => { showingChanges++; } });
+
+  // At t = 1.0s (before clip.start = 4.0s): no DOM <canvas> exists yet, parent sends warm: "decode"
+  const warmPlane = { ...fixture.plane, warm: "decode" };
+  player.setPlanes([], FPS, [], [warmPlane]);
+  assert.equal(player.hasWarm, true);
+  player.present(1.0);
+
+  // Wait for standby StreamTrack to fetch manifest + init + seg/0 and pre-decode originFrame (120)
+  await until(() => player.diag().tracks[0]?.held >= 1 && player.diag().tracks[0]?.seekTarget === null, "standby track pre-decoded originFrame");
+  await flush(10);
+
+  const standby = player.diag().tracks[0];
+  assert.equal(standby.lastDrawn, null, "standby track must not draw while no canvas is mounted");
+  assert.deepEqual([...player.showingClips()], [], "showingClips() must not include unentered warm card");
+  assert.equal(showingChanges, 0, "standby pre-decode must not trigger onShowingChange");
+  assert.ok(asked.includes("0-s1.m4s"), "standby track fetched seg/0");
+  assert.ok(asked.includes("1-s1.m4s"), "standby track prefetched seg/1");
+  assert.ok(player.heldBytes() > 0, "standby decoded frames count toward heldBytes() budget");
+
+  // Entry beat t = 4.0s (frame 120): hold decoder so NO async decode can happen, mount canvas, promote warm → active
+  decoderGate.hold = true;
+  mountedCanvas = fakeCanvas("cardB");
+  player.promoteWarm([warmPlane]);
+  player.present(4.0); // SYNCHRONOUS! No await!
+
+  assert.equal(player.diag().tracks[0].lastDrawn, 120, "originFrame drawn synchronously in the exact same tick (0 async wait)");
+  assert.equal(mountedCanvas.draws.length, 1);
+  assert.equal(frameOfTimestamp(mountedCanvas.draws[0].timestamp, FPS), 120);
+  assert.deepEqual([...player.showingClips()], ["cardB"], "showingClips() immediately includes cardB on the entry beat");
+
+  decoderGate.hold = false;
+  player.stop();
+  assert.equal(frames.open, 0);
+});
+
+/* ======================================================================== *
+ * Test 3B: HttpStreamSource manifest/init memory cache, dedup, and force invalidation
+ * ======================================================================== */
+
+test("Test 3B (HttpStreamSource cache & sparse force-invalidation): caches manifest/init across re-entries and invalidates manifest on forced refresh", async () => {
+  const fixture = buildStreamBytes(0, 44, { clipId: "a", key: "KC", stride: SEGMENT_FRAMES });
+  const hits = { manifest: 0, init: 0, seg: 0 };
+
+  globalThis.fetch = async (url, initOpts) => {
+    const u = String(url);
+    if (u.endsWith("/manifest")) {
+      hits.manifest++;
+      return { ok: true, status: 200, json: async () => ({ ...fixture.manifest, segments: { ...fixture.manifest.segments } }) };
+    }
+    if (u.includes("/init/")) {
+      hits.init++;
+      return { ok: true, status: 200, arrayBuffer: async () => fixture.copy(fixture.init) };
+    }
+    if (u.includes("/seg/")) {
+      hits.seg++;
+      assert.equal(initOpts?.cache, "force-cache", "segment fetch uses force-cache");
+      const file = decodeURIComponent(u.split("/seg/")[1]);
+      return { ok: true, status: 200, arrayBuffer: async () => fixture.copy(fixture.files.get(file)) };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const http = new HttpStreamSource(async () => "http://prerender.test");
+
+  // 1. In-flight deduplication + cache hit on re-entry
+  const [m1, m2] = await Promise.all([http.manifest("KC"), http.manifest("KC")]);
+  assert.equal(hits.manifest, 1, "concurrent manifest requests deduplicate into 1 fetch");
+  assert.equal(m1.streamKey, "KC");
+  assert.equal(m2.streamKey, "KC");
+  await http.manifest("KC");
+  assert.equal(hits.manifest, 1, "re-entering stream hits manifest memory cache (0 network RTT)");
+
+  const [i1, i2] = await Promise.all([http.init("KC", INIT_ID), http.init("KC", INIT_ID)]);
+  assert.equal(hits.init, 1, "concurrent init requests deduplicate into 1 fetch");
+  assert.equal(i1.byteLength, i2.byteLength);
+  await http.init("KC", INIT_ID);
+  assert.equal(hits.init, 1, "re-entering stream hits init memory cache (0 network RTT)");
+
+  // 2. Forced refresh via StreamTrack on sparse → dense upgrade invalidates HttpStreamSource manifest cache
+  const canvas = fakeCanvas("a");
+  const root = { querySelector: () => canvas, contains: (el) => el === canvas };
+  const player = new StreamPlayer({ root: () => root, source: http });
+  player.setPlanes([fixture.plane], FPS);
+  player.present(5 / FPS);
+  await until(() => player.diag().tracks[0]?.lastDrawn === 5, "sparse frame 5 drawn");
+  assert.equal(hits.manifest, 1, "first track load reused cached manifest");
+  assert.equal(hits.init, 1, "first track load reused cached init");
+
+  // Upgrade segment 0 to full density on server, advance past MANIFEST_REFRESH_MS
+  fixture.densify(0);
+  await advance(MANIFEST_REFRESH_MS + 100);
+  await advance(MANIFEST_REFRESH_MS + 100);
+  await until(() => player.diag().tracks[0]?.level === "dense" && canvas.draws.at(-1)?.mark[2] === 1, "upgraded to dense after forced manifest invalidation");
+  assert.ok(hits.manifest >= 2, `forced refresh invalidated manifest cache and refetched (manifest hits=${hits.manifest})`);
+  assert.equal(hits.init, 1, "immutable init remained cached across manifest refresh");
+
+  // 3. warmSegment uses force-cache and returns byte count
+  const segHitsBefore = hits.seg;
+  const warmedBytes = await http.warmSegment("KC", "1-s15.m4s");
+  assert.ok(warmedBytes > 0);
+  assert.equal(hits.seg, segHitsBefore + 1);
+
+  player.stop();
+  assert.equal(frames.open, 0);
+});
+
+/* ======================================================================== *
+ * Test 3C: warmStreamPlanesAt classification without altering streamPlanesAt
+ * ======================================================================== */
+
+test("Test 3C (warmStreamPlanesAt): selects near-term warm:'decode' and far-term warm:'cache' without changing streamPlanesAt", () => {
+  let pushReady = null;
+  feed.setSnapshotSource({
+    subscribeReady(_s, _r, cb) { pushReady = cb; return () => {}; },
+    async fetchSnapshot() { return ""; },
+  });
+  feed.syncSnapshotSubscription(() => {});
+
+  const project = {
+    version: 1, name: "handoff", width: 1920, height: 1080, fps: FPS, duration: 50, media: [],
+    tracks: [{
+      id: "t1", name: "t1",
+      clips: [
+        { id: "clipA", cardId: "heavy-a", start: 0, end: 4, params: {} },
+        { id: "clipB", cardId: "heavy-b", start: 4, end: 7, params: {} },
+        { id: "clipC", cardId: "heavy-c", start: 10, end: 14, params: {} },
+        { id: "clipD", cardId: "heavy-d", start: 40, end: 44, params: {} },
+        { id: "clipLight", cardId: "light-l", start: 4, end: 7, params: {} },
+      ],
+    }],
+  };
+  mockPlan = {
+    segments: [{ fromSec: 0, toSec: 50, heavy: new Set(["clipA", "clipB", "clipC", "clipD"]), light: new Set(["clipLight"]) }],
+  };
+
+  pushReady({ type: "layer", clipId: "clipA", kind: "stream", key: "kA", originFrame: 0, ranges: [[0, 7]] });
+  pushReady({ type: "layer", clipId: "clipB", kind: "stream", key: "kB", originFrame: 120, ranges: [[0, 5]] });
+  pushReady({ type: "layer", clipId: "clipC", kind: "stream", key: "kC", originFrame: 300, ranges: [[0, 7]] });
+  pushReady({ type: "layer", clipId: "clipD", kind: "stream", key: "kD", originFrame: 1200, ranges: [[0, 7]] });
+  pushReady({ type: "layer", clipId: "clipLight", kind: "stream", key: "kL", originFrame: 120, ranges: [[0, 5]] });
+
+  const head = { project, t: 1.0, playing: true };
+
+  // streamPlanesAt contract stays 100% unchanged: returns only active clipA, without warm field
+  const active = feed.streamPlanesAt(head);
+  assert.deepEqual(active, [{ clipIds: ["clipA"], key: "kA", ranges: [[0, 7]], originFrame: 0 }]);
+
+  // warmStreamPlanesAt identifies clipB as warm:"decode" (3.0s ahead <= 4.5s) and clipC as warm:"cache" (9.0s ahead <= 25s)
+  const warm = feed.warmStreamPlanesAt(head, active);
+  assert.deepEqual(warm, [
+    { clipIds: ["clipB"], key: "kB", ranges: [[0, 5]], originFrame: 120, warm: "decode" },
+    { clipIds: ["clipC"], key: "kC", ranges: [[0, 7]], originFrame: 300, warm: "cache" },
+  ]);
+
+  // sparseOnly attaches first: true to warm:"decode" planes (leaving warm:"cache" untouched)
+  const warmSparse = feed.warmStreamPlanesAt({ ...head, sparseOnly: true }, active);
+  assert.equal(warmSparse[0].warm, "decode");
+  assert.equal(warmSparse[0].first, true);
+  assert.equal(warmSparse[1].warm, "cache");
+  assert.equal(warmSparse[1].first, undefined);
+});
