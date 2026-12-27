@@ -1,5 +1,6 @@
 import { openBakery, bakeFrames } from '../server/bakery/index.mjs';
 import { postFrame } from '../server/lib/png-post.mjs';
+import { createPrewarmCoalescer } from '../server/lib/render-worker-prewarm.mjs';
 
 /**
  * Resident render worker: **one process guards one Chrome instance, taking jobs pass by pass**.
@@ -198,6 +199,11 @@ async function runJob(opts, signal) {
 
 /** Only do one job at a time: concurrency is determined by the pool on the parent process side, one worker, one Chrome, one pass */
 let chain = Promise.resolve();
+const prewarm = createPrewarmCoalescer({
+  enqueue: (fn) => { chain = chain.then(fn); },
+  hasJobsInHand: () => jobsInHand > 0,
+  runPrewarm: (url) => bakeryFor(url).then(() => preloadNext(url), () => dropBakery()),
+});
 
 process.on('message', (msg) => {
   if (!msg) return;
@@ -218,8 +224,10 @@ process.on('message', (msg) => {
      * kept, causing every subsequent warmup to fail on the same dead browser and never report hot,
      * while the hot standby side could only watch it stay "idle, not hot" indefinitely; after dropping
      * it, the next warmup (prompted by hot-standby inspection every 5 seconds) will open a new one.
+     * Coalescing ensures repeated keep-warm prompts while a warmup is already running never queue
+     * more than one follow-up step on `chain`.
      */
-    chain = chain.then(() => bakeryFor(msg.url).then(() => preloadNext(msg.url), () => dropBakery()));
+    prewarm.request(msg.url);
     return;
   }
   /*
@@ -274,6 +282,7 @@ process.on('message', (msg) => {
   if (msg.type !== 'bake') return;
   clearTimeout(idleTimer);
   jobsInHand++;
+  prewarm.cancelPending();
   chain = chain.then(async () => {
     /*
      * Acknowledge with "accepted" first. The parent process relies on it to distinguish between two
