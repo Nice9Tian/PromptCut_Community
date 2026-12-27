@@ -41,7 +41,7 @@ import {
 import { bakeClip, bakeOne, bakeTarget } from "./bake.ts";
 import { bakedOf, evictBakes, listBakes } from "./bake-cache.ts";
 import { renderWorkers } from "./worker-pool.ts";
-import { createUiRenderer } from "./ui-renderer.ts";
+import { createUiRenderer, isPagelessEditorHost, PAGELESS_UI_DISABLED_ERROR } from "./ui-renderer.ts";
 
 /**
  * Vision endpoints on the editor side.
@@ -54,18 +54,33 @@ import { createUiRenderer } from "./ui-renderer.ts";
  *     fallback for callers that have not yet switched to direct connection.
  */
 export function registerEditorSide(server: VisionServerLike, root: string) {
-  const ui = createUiRenderer(root, () => originOf(server));
-  server.httpServer?.on("close", () => ui.stop());
-  server.httpServer?.once("listening", () => {
-    // Start both hot-standby instances on startup: waiting until the user scrubs for the first time
-    // would make them wait several extra seconds
-    setTimeout(() => { try { ui.prewarm(); } catch { /* If they fail to start, wait until first use to start them */ } }, 1000);
+  const pageless = isPagelessEditorHost();
+  const ui = createUiRenderer(root, () => originOf(server), { disabled: pageless });
+  let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+  server.httpServer?.on("close", () => {
+    if (prewarmTimer) { clearTimeout(prewarmTimer); prewarmTimer = null; }
+    ui.stop();
   });
+  if (!pageless) {
+    server.httpServer?.once("listening", () => {
+      // Start both hot-standby instances on startup: waiting until the user scrubs for the first time
+      // would make them wait several extra seconds
+      prewarmTimer = setTimeout(() => {
+        prewarmTimer = null;
+        try { ui.prewarm(); } catch { /* If they fail to start, wait until first use to start them */ }
+      }, 1000);
+      prewarmTimer.unref?.();
+    });
+  }
 
   server.middlewares.use("/api/ui-render/status", (_req, res) => sendJson(res, 200, { ok: true, ...ui.status() }));
 
   server.middlewares.use("/api/ui-render/bake-batch", (req, res) => {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "POST only" });
+    if (pageless) {
+      req.resume?.();
+      return sendJson(res, 503, { ok: false, error: PAGELESS_UI_DISABLED_ERROR });
+    }
     let body = "";
     let over = false;
     req.on("data", (c) => { if (over) return; body += c; over = overLimit(req, res, body.length, 64 * 1024 * 1024, "Request body exceeds 64MB"); });

@@ -46,6 +46,16 @@ import type { RenderWorker, RenderJob2, Runner } from "./worker-pool.ts";
 /** Maximum elapsed time of the rendering pass to allow interruption (ms, estimated, tuned by tests) */
 const UI_INTERRUPT_MS = 150;
 
+export const PAGELESS_UI_DISABLED_ERROR = "UI hot-standby renderer is disabled on pageless render hosts";
+
+export function isPagelessEditorHost(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PROMPTCUT_NODE_PROFILE === "host" || Boolean(env.PROMPTCUT_RENDER_BROKER?.trim());
+}
+
+export interface UiRendererOptions {
+  disabled?: boolean;
+}
+
 interface UiRequest {
   job: RenderJob2;
   signal?: AbortSignal;
@@ -55,7 +65,33 @@ interface UiRequest {
   retried?: boolean;
 }
 
-export function createUiRenderer(root: string, originFn: () => string) {
+export function createUiRenderer(root: string, originFn: () => string, opts?: UiRendererOptions) {
+  const disabled = opts?.disabled ?? isPagelessEditorHost();
+  if (disabled) {
+    const run: Runner = () => Promise.reject(new Error(PAGELESS_UI_DISABLED_ERROR));
+    return {
+      run,
+      prewarm: () => {},
+      stop: () => {},
+      status: () => ({
+        workers: 0,
+        hot: 0,
+        busy: 0,
+        pending: 0,
+        disabled: true,
+        detail: [] as Array<{
+          pid: number | undefined;
+          dead: boolean;
+          hot: boolean;
+          busy: boolean;
+          hotPending: boolean;
+          hotMsgs: number;
+          lastHotAgoMs: number | null;
+        }>,
+      }),
+    };
+  }
+
   const slots: RenderWorker[] = [];
   const running = new Map<RenderWorker, { ac: AbortController; startedAt: number }>();
   let pending: UiRequest | null = null;
@@ -177,6 +213,7 @@ export function createUiRenderer(root: string, originFn: () => string) {
       hot: slots.filter((w) => !w.dead && w.hot && !w.busy).length,
       busy: slots.filter((w) => !w.dead && w.busy).length,
       pending: pending ? 1 : 0,
+      disabled: false,
       // Details per instance: check this when troubleshooting why "hot" did not return
       detail: slots.map((w) => ({
         pid: w.child.pid, dead: w.dead, hot: w.hot, busy: w.busy, hotPending: !!w.hotPending,
