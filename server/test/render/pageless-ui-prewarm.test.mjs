@@ -14,6 +14,7 @@
  */
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -25,7 +26,7 @@ import {
   PAGELESS_UI_DISABLED_ERROR,
 } from '../../vision/ui-renderer.ts';
 import { registerEditorSide } from '../../vision/routes.ts';
-import { renderWorkers } from '../../vision/worker-pool.ts';
+import { killWorker, renderWorkers } from '../../vision/worker-pool.ts';
 import { createPrewarmCoalescer } from '../../lib/render-worker-prewarm.mjs';
 
 const ROOT = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..');
@@ -193,6 +194,69 @@ test('registerEditorSide under PROMPTCUT_NODE_PROFILE=host skips prewarm and ser
   });
 
   assert.equal(renderWorkers.length, before, 'no render workers were spawned');
+});
+
+test('registerEditorSide in non-pageless mode clears prewarmTimer on httpServer close before it fires', (t) => {
+  const before = renderWorkers.length;
+  t.after(() => {
+    while (renderWorkers.length > before) {
+      killWorker(renderWorkers[renderWorkers.length - 1], new Error('test cleanup'));
+    }
+  });
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+
+  const httpServer = Object.assign(new EventEmitter(), {
+    address: () => ({ port: 5190, address: '127.0.0.1', family: 'IPv4' }),
+  });
+  const routes = new Map();
+  const viteServer = {
+    httpServer,
+    middlewares: {
+      use(route, handler) {
+        if (typeof route === 'string') routes.set(route, handler);
+      },
+    },
+  };
+
+  withEnv({ PROMPTCUT_NODE_PROFILE: undefined, PROMPTCUT_RENDER_BROKER: undefined }, () => {
+    registerEditorSide(viteServer, ROOT);
+  });
+
+  assert.equal(
+    httpServer.listenerCount('listening'),
+    1,
+    'non-pageless mode registers the listening prewarm hook',
+  );
+
+  // Confirm the renderer is actually enabled (not disabled) via /api/ui-render/status
+  let statusCode = 0;
+  let statusBody = '';
+  routes.get('/api/ui-render/status')(
+    { method: 'GET', url: '/' },
+    {
+      headersSent: false,
+      setHeader() {},
+      end(chunk) { statusBody = String(chunk ?? ''); },
+      set statusCode(code) { statusCode = code; },
+      get statusCode() { return statusCode; },
+    },
+  );
+  assert.equal(statusCode, 200);
+  assert.equal(JSON.parse(statusBody).disabled, false);
+
+  // Listening schedules the 1000ms prewarmTimer; closing before 1000ms must cancel it
+  httpServer.emit('listening');
+  t.mock.timers.tick(500);
+  assert.equal(renderWorkers.length, before, 'prewarm has not fired before 1000ms');
+
+  httpServer.emit('close');
+  t.mock.timers.tick(5000);
+  assert.equal(
+    renderWorkers.length,
+    before,
+    'closing httpServer before 1000ms clears prewarmTimer so zero workers are spawned',
+  );
 });
 
 test('createPrewarmCoalescer coalesces bursts while in flight to at most one follow-up step with the latest URL', async () => {

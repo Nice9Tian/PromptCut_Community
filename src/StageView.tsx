@@ -36,7 +36,8 @@ import { budgetOf, CATCHUP_STEPS_PER_BEAT, clipWeight, pipelineAt } from "./rend
 import { beatAt, createK6State, noteK6Beat, scheduleNextBeat } from "./render/beatLoop.mjs";
 import { reviveStagePlan, type StagePlan, type WirePlan } from "./render/wirePlan";
 import { ensureProxyStyle, proxyAllowed, proxyOf, resetInk, sampleAll } from "./render/solidMode";
-import { PushedStreamSource, streamLayerHas, StreamPlayer, type StreamPlaneRequest } from "./render/streamPlayer";
+import { PushedStreamSource, StreamPlayer, type StreamPlaneRequest } from "./render/streamPlayer";
+import { promoteWarmPlanesForBeat, reconcileIncomingStreamPlanes } from "./render/stageStreamHandoff";
 import {
   applyPlaceholders, hideAllPlaceholders, localOnlyClipIds, onlineBrowserMode, setPlaceholderViewScale, noteInkBox, removePlaceholderStyle, PLACEHOLDER_SLOT_ATTR, placeholdersEnabled, placeholderWanted,
   resetPlaceholderGeometry, setCatchingUpClips, setOnlineBrowserMode, setPlaceholdersEnabled, keepTopOfGroups, setOverBoxSource, setStreamBoxSource, shownPlaceholders, stageBoxToLocal, shownSince,
@@ -1772,68 +1773,30 @@ export default function StageView() {
       const promoteWarmForBeat = (sec: number, frame: number): void => {
         const plan = ref.current.plan?.plan ?? null;
         const localOnly = localOnlyAt(sec);
-        const warm = ref.current.warmStreamPlanes;
-        const promoted: StreamPlaneRequest[] = [];
-        const remainingWarm: StreamPlaneRequest[] = [];
-        for (const wp of warm) {
-          if (streamLayerHas(wp, frame) && wp.clipIds.every((id) => pipelineAt(plan, id, sec) === "heavy" || localOnly.has(id))) {
-            promoted.push(wp);
-          } else {
-            remainingWarm.push(wp);
-          }
-        }
-        let suppressedChanged = false;
-        let nextParent: Set<string> | null = null;
-        const ensureParent = () => (nextParent ??= new Set(ref.current.parentSuppressed));
-        if (promoted.length) {
-          ref.current.warmStreamPlanes = remainingWarm;
-          const planeKey = (g: { clipIds: readonly string[]; key?: string; plane?: string }) =>
-            `${g.clipIds.join(",")}#${g.key ?? ""}${g.plane === "stage" ? "@stage" : ""}`;
-          const existing = new Set(ref.current.streamPlanes.map(planeKey));
-          const addedGroups: StreamPlaneGroup[] = [];
-          const clearWaiting: string[] = [];
-          for (const wp of promoted) {
-            const k = planeKey(wp);
-            if (!existing.has(k)) {
-              existing.add(k);
-              addedGroups.push({
-                clipIds: [...wp.clipIds],
-                ...(wp.key ? { key: wp.key } : {}),
-                ...(wp.ranges ? { ranges: wp.ranges.map((r) => [r[0], r[1]] as [number, number]) } : {}),
-                ...(Number.isInteger(wp.originFrame) ? { originFrame: wp.originFrame } : {}),
-                ...(wp.plane === "stage" ? { plane: "stage" as const } : {}),
-              });
-            }
-            for (const id of wp.clipIds) {
-              if (!ref.current.parentSuppressed.has(id)) {
-                ensureParent().add(id);
-                suppressedChanged = true;
-              }
-              if (ref.current.streamWaiting.has(id)) clearWaiting.push(id);
-            }
-          }
-          if (addedGroups.length) ref.current.streamPlanes = [...ref.current.streamPlanes, ...addedGroups];
-          if (clearWaiting.length) {
+        const res = promoteWarmPlanesForBeat({
+          frame,
+          warmStreamPlanes: ref.current.warmStreamPlanes,
+          streamPlanes: ref.current.streamPlanes,
+          parentSuppressed: ref.current.parentSuppressed,
+          streamWaiting: ref.current.streamWaiting,
+          isHeavyClip: (id) => pipelineAt(plan, id, sec) === "heavy" || localOnly.has(id),
+          isClipMounted: (id) => {
+            const clip = clipById(id) ?? (isFlatClipId(id) ? flatClipOf(p, id)?.clip ?? null : null);
+            return !clip || cardMountedAt(clip, sec);
+          },
+        });
+        if (res.promoted.length) {
+          ref.current.warmStreamPlanes = res.warmStreamPlanes;
+          ref.current.streamPlanes = res.streamPlanes;
+          if (res.clearWaiting.length) {
             const rest = new Map(ref.current.streamWaiting);
-            for (const id of clearWaiting) rest.delete(id);
+            for (const id of res.clearWaiting) rest.delete(id);
             setStreamWaiting(rest);
-            suppressedChanged = true;
           }
-          player.promoteWarm(promoted);
+          player.promoteWarm(res.promoted);
         }
-        // Prune exited clips from `parentSuppressed` so they do not linger in `traceFallback` as
-        // `placeholder-delay` for 1-2 beats while waiting for the parent's `setSuppressed` RPC
-        for (const id of ref.current.parentSuppressed) {
-          const clip = clipById(id) ?? (isFlatClipId(id) ? flatClipOf(p, id)?.clip ?? null : null);
-          if (clip && !cardMountedAt(clip, sec)) {
-            ensureParent().delete(id);
-            suppressedChanged = true;
-          }
-        }
-        if (suppressedChanged && nextParent) {
-          ref.current.parentSuppressed = nextParent;
-          applySuppressed();
-        } else if (suppressedChanged) {
+        if (res.suppressedChanged) {
+          ref.current.parentSuppressed = new Set(res.parentSuppressed);
           applySuppressed();
         }
       };
@@ -2739,27 +2702,19 @@ export default function StageView() {
         const fps = Math.max(1, ref.current.project?.fps || 30);
         // Guard against a stale pre-entry `setStreamPlanes` RPC arriving right after `runBeatLoop`
         // already promoted an entering `warm: "decode"` plane on the current beat: keep it active.
-        const warmDecode: StreamPlaneRequest[] = [];
-        const promotedHere: StreamPlaneRequest[] = [];
-        const incomingIds = new Set(incoming.map((g) => `${g.clipIds.join(",")}#${g.key ?? ""}${g.plane === "stage" ? "@stage" : ""}`));
-        if (ref.current.beatRunning && rawWarmDecode.length) {
-          const sec = ref.current.t;
-          const curFrame = Math.max(0, Math.round(sec * fps + 1e-6));
-          const plan = ref.current.plan?.plan ?? null;
-          const localOnly = localOnlyAt(sec);
-          for (const wp of rawWarmDecode) {
-            const k = `${wp.clipIds.join(",")}#${wp.key ?? ""}${wp.plane === "stage" ? "@stage" : ""}`;
-            if (incomingIds.has(k)) continue;
-            if (streamLayerHas(wp, curFrame) && wp.clipIds.every((id) => pipelineAt(plan, id, sec) === "heavy" || localOnly.has(id))) {
-              promotedHere.push(wp);
-            } else {
-              warmDecode.push(wp);
-            }
-          }
-        } else {
-          warmDecode.push(...rawWarmDecode);
-        }
-        const activeIncoming = promotedHere.length ? [...incoming, ...promotedHere] : incoming;
+        const sec = ref.current.t;
+        const curFrame = Math.max(0, Math.round(sec * fps + 1e-6));
+        const plan = ref.current.plan?.plan ?? null;
+        const localOnly = ref.current.beatRunning && rawWarmDecode.length ? localOnlyAt(sec) : null;
+        const reconciled = reconcileIncomingStreamPlanes({
+          incoming,
+          rawWarmDecode,
+          beatRunning: ref.current.beatRunning,
+          curFrame,
+          parentSuppressed: ref.current.parentSuppressed,
+          isHeavyClip: (id) => pipelineAt(plan, id, sec) === "heavy" || Boolean(localOnly?.has(id)),
+        });
+        const { activeIncoming, warmDecode } = reconciled;
         const groupsOf = (list: readonly { clipIds: readonly string[]; plane?: string }[]) => list.map((g) => `${g.clipIds.join(",")}${g.plane === "stage" ? "@stage" : ""}`).join("|");
         const before = groupsOf(ref.current.streamPlanes);
         ref.current.streamPlanes = activeIncoming.map((g) => ({
@@ -2772,16 +2727,9 @@ export default function StageView() {
           ...(g.plane === "stage" ? { plane: "stage" as const } : {}),
         }));
         ref.current.warmStreamPlanes = warmDecode;
-        if (promotedHere.length) {
-          const nextParent = new Set(ref.current.parentSuppressed);
-          let supChanged = false;
-          for (const wp of promotedHere) {
-            for (const id of wp.clipIds) if (!nextParent.has(id)) { nextParent.add(id); supChanged = true; }
-          }
-          if (supChanged) {
-            ref.current.parentSuppressed = nextParent;
-            applySuppressed();
-          }
+        if (reconciled.suppressedChanged) {
+          ref.current.parentSuppressed = new Set(reconciled.parentSuppressed);
+          applySuppressed();
         }
         /*
          * The stream plane of an online page additionally carries the manifest and bytes (`PushedStreamSource` in

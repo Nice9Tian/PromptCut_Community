@@ -38,6 +38,7 @@ const {
 } = await import(srcUrl("render/streamPlayer.ts"));
 const { buildStreamInit, buildStreamSegment } = await import(srcUrl("render/streamMux.ts"));
 const { streamSegmentFrameCount, streamSegmentSpan } = await import(srcUrl("render/streamSegments.mjs"));
+const { promoteWarmPlanesForBeat, reconcileIncomingStreamPlanes } = await import(srcUrl("render/stageStreamHandoff.ts"));
 const feed = await import(srcUrl("editor/snapshotFeed.ts"));
 
 const FPS = 30;
@@ -710,7 +711,9 @@ test("Test 4 (Pass 1 sparse → Pass 2 denseRanges upgrade): immediately invalid
  * ======================================================================== */
 
 test("Test 5 (prefetchAhead mid-segment safety): does not delete or refetch segment s=curSeg+1 once pump() has already started feeding past segmentStart(s)", async () => {
-  const fixture = buildStreamBytes(0, 44, { clipId: "c5", key: "K5", stride: 1 }); // 3 segments: 0, 1, 2
+  // Start sparse (stride: 4 -> 0-s4.m4s, 1-s4.m4s, 2-s4.m4s) so fixture.densify(1) genuinely
+  // changes segment 1's filename to 1-s1.m4s (making held.file !== meta.file true).
+  const fixture = buildStreamBytes(0, 44, { clipId: "c5", key: "K5", stride: 4 }); // 3 segments: 0, 1, 2
   const segFetches = [];
   const source = {
     async manifest() {
@@ -735,27 +738,45 @@ test("Test 5 (prefetchAhead mid-segment safety): does not delete or refetch segm
     player.present(f / FPS);
     await flush();
   }
-  assert.ok(player.diag().tracks[0].lastDrawn === 10);
-  const seg1FetchesBefore = segFetches.filter((file) => file.startsWith("1-")).length;
-  assert.equal(seg1FetchesBefore, 1, "segment 1 fetched once initially");
+  assert.equal(player.diag().tracks[0].lastDrawn, 10);
+  assert.ok(
+    decoders.at(-1).fed.some((entry) => entry.segment === 1 && entry.file === 4),
+    "decoder has already started feeding sparse segment 1 (1-s4.m4s)",
+  );
+  assert.deepEqual(
+    segFetches.filter((file) => file.startsWith("1-")),
+    ["1-s4.m4s"],
+    "segment 1 initially fetched sparse file 1-s4.m4s",
+  );
 
-  // Simulate Pass 2 replacing segment 1's file in the manifest while playhead is still in segment 0 (frame 10..11)
-  // and decoder has already fed mid-segment frames of segment 1
+  // Simulate Pass 2 replacing both segment 1 (in-use) and segment 2 (not yet fed) with dense files
+  // while playhead is still in segment 0 (frame 10..12)
   fixture.densify(1);
-  // Force a manifest refresh so track.manifest points to the replaced segment 1 file
-  const densePlane = { ...fixture.plane, denseRanges: [[0, 2]] };
+  fixture.densify(2);
+  assert.equal(fixture.manifest.segments[1].file, "1-s1.m4s", "segment 1 manifest target changed to dense file");
+  assert.equal(fixture.manifest.segments[2].file, "2-s1.m4s", "segment 2 manifest target changed to dense file");
+
+  // Force a manifest refresh so track.manifest points to the dense files for segments 1 and 2
+  const densePlane = { ...fixture.plane, denseRanges: [[1, 2]] };
   player.setPlanes([densePlane], FPS);
   player.present(11 / FPS);
   await flush();
   player.present(12 / FPS);
   await flush();
 
-  // Because nextFeed is already > segmentStart(1), prefetchAhead must NOT delete/refetch segment 1 mid-segment
-  assert.equal(
-    segFetches.filter((file) => file.startsWith("1-")).length,
-    1,
-    `in-use segment 1 must not be refetched mid-segment (fetches: ${JSON.stringify(segFetches)})`,
+  // Because nextFeed is already > segmentStart(1), prefetchAhead must NOT delete/refetch segment 1
+  // mid-segment even though held.file ("1-s4.m4s") !== meta.file ("1-s1.m4s").
+  assert.deepEqual(
+    segFetches.filter((file) => file.startsWith("1-")),
+    ["1-s4.m4s"],
+    `in-use segment 1 must not be replaced mid-segment (fetches: ${JSON.stringify(segFetches)})`,
   );
+  // Positive control: segment 2 is NOT in use yet, so the same manifest refresh upgrades it to 2-s1.m4s.
+  assert.ok(
+    segFetches.includes("2-s1.m4s"),
+    `non-in-use segment 2 must upgrade to 2-s1.m4s after manifest refresh (fetches: ${JSON.stringify(segFetches)})`,
+  );
+
   // Playback across the boundary into segment 1 continues cleanly with zero decode errors
   for (let f = 13; f <= 20; f++) {
     player.present(f / FPS);
@@ -853,4 +874,221 @@ test("Test 6 (runCacheWarm yield rescheduling): yielding to foregroundBusy() mid
 
   player.stop();
   assert.equal(frames.open, 0);
+});
+
+/* ======================================================================== *
+ * Test 7: StageView beat-loop warm promotion, exited-clip pruning, and
+ *         stale pre-entry setStreamPlanes RPC race guard
+ * ======================================================================== */
+
+test("Test 7 (StageView stageStreamHandoff): promoteWarmPlanesForBeat promotes entering warm:decode planes, updates parentSuppressed/streamWaiting, prunes exited clips, and reconcileIncomingStreamPlanes guards against stale pre-entry RPCs", async () => {
+  const planeA = { clipIds: ["clipA"], key: "KA", ranges: [[0, 7]], originFrame: 0 };
+  const warmB = { clipIds: ["clipB"], key: "KB", ranges: [[0, 5]], originFrame: 120, warm: "decode" };
+  const warmC = { clipIds: ["clipC"], key: "KC", ranges: [[0, 5]], originFrame: 300, warm: "decode" };
+  const warmLight = { clipIds: ["clipLight"], key: "KL", ranges: [[0, 5]], originFrame: 120, warm: "decode" };
+
+  // 1. Entry beat at frame 120: warmB enters, warmC is still future, warmLight is not heavy,
+  //    and clipExited has already left the timeline.
+  const promotedRes = promoteWarmPlanesForBeat({
+    frame: 120,
+    warmStreamPlanes: [warmB, warmC, warmLight],
+    streamPlanes: [planeA],
+    parentSuppressed: new Set(["clipA", "clipExited"]),
+    streamWaiting: new Map([["clipB", 1], ["clipOther", 2]]),
+    isHeavyClip: (id) => id !== "clipLight",
+    isClipMounted: (id) => id !== "clipExited",
+  });
+
+  assert.deepEqual(promotedRes.promoted, [warmB], "only the entering heavy warm:decode plane is promoted");
+  assert.deepEqual(promotedRes.warmStreamPlanes, [warmC, warmLight], "future and non-heavy warm planes stay queued");
+  assert.deepEqual(
+    promotedRes.streamPlanes.map((g) => ({ clipIds: g.clipIds, key: g.key, originFrame: g.originFrame })),
+    [
+      { clipIds: ["clipA"], key: "KA", originFrame: 0 },
+      { clipIds: ["clipB"], key: "KB", originFrame: 120 },
+    ],
+    "promoted warmB is added to streamPlanes without warm flag",
+  );
+  assert.deepEqual([...promotedRes.parentSuppressed].sort(), ["clipA", "clipB"], "clipB added to parentSuppressed and clipExited pruned");
+  assert.deepEqual(promotedRes.clearWaiting, ["clipB"], "streamWaiting cleared for promoted clipB");
+  assert.equal(promotedRes.suppressedChanged, true);
+
+  // Verify end-to-end synchronous draw when the promoted list is handed to StreamPlayer
+  const fixB = buildStreamBytes(120, 149, { clipId: "clipB", key: "KB", stride: 1 });
+  let canvasB = null;
+  const source = {
+    async manifest() { return { ...fixB.manifest, segments: { ...fixB.manifest.segments } }; },
+    async init() { return fixB.copy(fixB.init); },
+    async segment(_k, file) { return fixB.copy(fixB.files.get(file)); },
+  };
+  const root = {
+    querySelector: (sel) => (canvasB && sel.includes("clipB") ? canvasB : null),
+    contains: (el) => el === canvasB,
+  };
+  const player = new StreamPlayer({ root: () => root, source });
+  player.setPlanes([], FPS, [], [warmB]);
+  player.present(1.0);
+  await until(() => player.diag().tracks[0]?.held >= 1 && player.diag().tracks[0]?.seekTarget === null, "standby warmB pre-decoded frame 120");
+  decoderGate.hold = true;
+  canvasB = fakeCanvas("clipB");
+  player.promoteWarm(promotedRes.promoted);
+  player.present(4.0);
+  assert.equal(player.diag().tracks[0].lastDrawn, 120);
+  assert.equal(canvasB.draws.length, 1, "promoted plane painted frame 120 synchronously on entry beat");
+  decoderGate.hold = false;
+  player.stop();
+  assert.equal(frames.open, 0);
+
+  // 2. Exited-clip pruning still runs even when no warm plane is promoted on this beat
+  const pruneOnly = promoteWarmPlanesForBeat({
+    frame: 121,
+    warmStreamPlanes: [warmC],
+    streamPlanes: promotedRes.streamPlanes,
+    parentSuppressed: new Set(["clipB", "clipOld"]),
+    streamWaiting: new Map(),
+    isHeavyClip: () => true,
+    isClipMounted: (id) => id !== "clipOld",
+  });
+  assert.deepEqual(pruneOnly.promoted, []);
+  assert.deepEqual([...pruneOnly.parentSuppressed], ["clipB"]);
+  assert.equal(pruneOnly.suppressedChanged, true);
+
+  // 3. Stale pre-entry setStreamPlanes RPC arriving while beatRunning=true at frame 120:
+  //    parent still sent clipB in rawWarmDecode (not yet in incoming) — race guard keeps it active.
+  const staleRpc = reconcileIncomingStreamPlanes({
+    incoming: [planeA],
+    rawWarmDecode: [warmB, warmC, warmLight],
+    beatRunning: true,
+    curFrame: 120,
+    parentSuppressed: new Set(["clipA"]),
+    isHeavyClip: (id) => id !== "clipLight",
+  });
+  assert.deepEqual(staleRpc.promotedHere, [warmB], "stale pre-entry RPC promotes entering warmB instead of demoting it");
+  assert.deepEqual(staleRpc.activeIncoming.map((g) => g.key), ["KA", "KB"]);
+  assert.deepEqual(staleRpc.warmDecode.map((g) => g.key), ["KC", "KL"]);
+  assert.deepEqual([...staleRpc.parentSuppressed].sort(), ["clipA", "clipB"]);
+  assert.equal(staleRpc.suppressedChanged, true);
+
+  // 4. Fresh post-entry RPC where clipB is ALREADY in incoming: deduplicated, not promoted twice
+  const freshRpc = reconcileIncomingStreamPlanes({
+    incoming: [planeA, { clipIds: ["clipB"], key: "KB", ranges: [[0, 5]], originFrame: 120 }],
+    rawWarmDecode: [warmB, warmC],
+    beatRunning: true,
+    curFrame: 120,
+    parentSuppressed: new Set(["clipA", "clipB"]),
+    isHeavyClip: () => true,
+  });
+  assert.deepEqual(freshRpc.promotedHere, []);
+  assert.deepEqual(freshRpc.activeIncoming.map((g) => g.key), ["KA", "KB"]);
+  assert.deepEqual(freshRpc.warmDecode.map((g) => g.key), ["KC"]);
+  assert.equal(freshRpc.suppressedChanged, false);
+
+  // 5. When beatRunning is false (paused), rawWarmDecode stays warm and is not promoted
+  const pausedRpc = reconcileIncomingStreamPlanes({
+    incoming: [planeA],
+    rawWarmDecode: [warmB],
+    beatRunning: false,
+    curFrame: 120,
+    parentSuppressed: new Set(["clipA"]),
+    isHeavyClip: () => true,
+  });
+  assert.deepEqual(pausedRpc.promotedHere, []);
+  assert.deepEqual(pausedRpc.activeIncoming.map((g) => g.key), ["KA"]);
+  assert.deepEqual(pausedRpc.warmDecode.map((g) => g.key), ["KB"]);
+  assert.equal(pausedRpc.suppressedChanged, false);
+});
+
+/* ======================================================================== *
+ * Test 8: Preview.tsx syncPlanes (!ONLINE) merges warmStreamPlanesAt,
+ *         attaches denseRanges, and resends on activeStreamDenseDigest change
+ * ======================================================================== */
+
+test("Test 8 (Preview syncStagePlanes): local/embed mode (!ONLINE) merges warmStreamPlanesAt, attaches denseRanges, and re-sends setStreamPlanes when activeStreamDenseDigest changes", () => {
+  let pushReady = null;
+  feed.setSnapshotSource({
+    subscribeReady(_s, _r, cb) { pushReady = cb; return () => {}; },
+    async fetchSnapshot() { return ""; },
+  });
+  feed.syncSnapshotSubscription(() => {});
+
+  const project = {
+    version: 1, name: "sync-planes", width: 1920, height: 1080, fps: FPS, duration: 20, media: [],
+    tracks: [{
+      id: "t1", name: "t1",
+      clips: [
+        { id: "cardA", cardId: "heavy-a", start: 0, end: 4, params: {} },
+        { id: "cardB", cardId: "heavy-b", start: 4, end: 7, params: {} },
+        { id: "cardC", cardId: "heavy-c", start: 10, end: 14, params: {} },
+      ],
+    }],
+  };
+  mockPlan = {
+    segments: [{ fromSec: 0, toSec: 20, heavy: new Set(["cardA", "cardB", "cardC"]), light: new Set() }],
+  };
+
+  pushReady({ type: "layer", clipId: "cardA", kind: "stream", key: "KA", originFrame: 0, ranges: [[0, 7]], denseRanges: [] });
+  pushReady({ type: "layer", clipId: "cardB", kind: "stream", key: "KB", originFrame: 120, ranges: [[0, 5]], denseRanges: [] });
+  pushReady({ type: "layer", clipId: "cardC", kind: "stream", key: "KC", originFrame: 300, ranges: [[0, 7]], denseRanges: [] });
+
+  const makeTarget = () => {
+    const planeCalls = [];
+    const suppressedCalls = [];
+    return {
+      planeCalls,
+      suppressedCalls,
+      async setStreamPlanes(planes) { planeCalls.push(planes); },
+      async setSuppressed(ids) { suppressedCalls.push(ids); },
+    };
+  };
+
+  const head = { project, t: 1.0, playing: true, single: false, sparseOnly: false };
+
+  // 1. Local/embed mode (!ONLINE): merges active + warm:"decode" + warm:"cache" and attaches denseRanges
+  const localTarget = makeTarget();
+  const localState = { planesKey: "[]", planesStage: null, suppressedKey: "" };
+  const first = feed.syncStagePlanes(localTarget, head, localState, { online: false });
+  assert.equal(first.sentPlanes, true);
+  assert.equal(first.sentSuppressed, true);
+  assert.equal(localTarget.planeCalls.length, 1);
+  assert.deepEqual(localTarget.planeCalls[0], [
+    { clipIds: ["cardA"], key: "KA", ranges: [[0, 7]], originFrame: 0, denseRanges: [] },
+    { clipIds: ["cardB"], key: "KB", ranges: [[0, 5]], denseRanges: [], originFrame: 120, warm: "decode" },
+    { clipIds: ["cardC"], key: "KC", ranges: [[0, 7]], denseRanges: [], originFrame: 300, warm: "cache" },
+  ]);
+  assert.deepEqual(localTarget.suppressedCalls, [["cardA"]]);
+  assert.match(localState.planesKey, /#d:KA:\[\];$/);
+
+  // 2. Unchanged ready index does not re-send setStreamPlanes or setSuppressed
+  const unchanged = feed.syncStagePlanes(localTarget, head, localState, { online: false });
+  assert.equal(unchanged.sentPlanes, false);
+  assert.equal(unchanged.sentSuppressed, false);
+  assert.equal(localTarget.planeCalls.length, 1);
+
+  // 3. Pass 2 completes for cardA: ranges stays [[0, 7]], only denseRanges advances to [[0, 7]].
+  //    syncStagePlanes must re-send setStreamPlanes because activeStreamDenseDigest & denseRanges changed.
+  pushReady({ type: "layer", clipId: "cardA", kind: "stream", key: "KA", originFrame: 0, ranges: [[0, 7]], denseRanges: [[0, 7]] });
+  const pass2 = feed.syncStagePlanes(localTarget, head, localState, { online: false });
+  assert.equal(pass2.sentPlanes, true, "Pass 2 denseRanges upgrade triggers setStreamPlanes re-delivery");
+  assert.equal(pass2.sentSuppressed, false);
+  assert.equal(localTarget.planeCalls.length, 2);
+  assert.deepEqual(localTarget.planeCalls[1][0].denseRanges, [[0, 7]]);
+  assert.match(localState.planesKey, /#d:KA:\[\[0,7\]\];$/);
+
+  // 4. Online mode control (ONLINE=true): does NOT merge warm planes or attach local denseRanges,
+  //    and re-sends on streamRev bump or stage swap.
+  const onlineTargetA = makeTarget();
+  const onlineTargetB = makeTarget();
+  const onlineState = { planesKey: "[]", planesStage: null, suppressedKey: "" };
+  const on1 = feed.syncStagePlanes(onlineTargetA, head, onlineState, { online: true, streamRev: 1 });
+  assert.equal(on1.sentPlanes, true);
+  assert.deepEqual(onlineTargetA.planeCalls[0], [
+    { clipIds: ["cardA"], key: "KA", ranges: [[0, 7]], originFrame: 0 },
+  ]);
+  const onSame = feed.syncStagePlanes(onlineTargetA, head, onlineState, { online: true, streamRev: 1 });
+  assert.equal(onSame.sentPlanes, false);
+  const onRev = feed.syncStagePlanes(onlineTargetA, head, onlineState, { online: true, streamRev: 2 });
+  assert.equal(onRev.sentPlanes, true);
+  const onSwap = feed.syncStagePlanes(onlineTargetB, head, onlineState, { online: true, streamRev: 2 });
+  assert.equal(onSwap.sentPlanes, true);
+  assert.equal(onlineTargetB.planeCalls.length, 1);
 });
