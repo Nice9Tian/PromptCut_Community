@@ -36,7 +36,7 @@ import { budgetOf, CATCHUP_STEPS_PER_BEAT, clipWeight, pipelineAt } from "./rend
 import { beatAt, createK6State, noteK6Beat, scheduleNextBeat } from "./render/beatLoop.mjs";
 import { reviveStagePlan, type StagePlan, type WirePlan } from "./render/wirePlan";
 import { ensureProxyStyle, proxyAllowed, proxyOf, resetInk, sampleAll } from "./render/solidMode";
-import { PushedStreamSource, StreamPlayer } from "./render/streamPlayer";
+import { PushedStreamSource, streamLayerHas, StreamPlayer, type StreamPlaneRequest } from "./render/streamPlayer";
 import {
   applyPlaceholders, hideAllPlaceholders, localOnlyClipIds, onlineBrowserMode, setPlaceholderViewScale, noteInkBox, removePlaceholderStyle, PLACEHOLDER_SLOT_ATTR, placeholdersEnabled, placeholderWanted,
   resetPlaceholderGeometry, setCatchingUpClips, setOnlineBrowserMode, setPlaceholdersEnabled, keepTopOfGroups, setOverBoxSource, setStreamBoxSource, shownPlaceholders, stageBoxToLocal, shownSince,
@@ -295,6 +295,8 @@ export default function StageView() {
     /** The result of the last settle catch-up (diagnostics: `__pcStageDiag().lastSettle`) */
     lastSettle: null as SettleResult | null,
     streamPlanes: [] as readonly StreamPlaneGroup[],
+    /** Upcoming streams pre-decoding in standby (`warm: "decode"`): promoted synchronously in `runBeatLoop` on the entry beat for 0-lag handoff */
+    warmStreamPlanes: [] as readonly StreamPlaneRequest[],
     /**
      * For a card that the parent page named for suppression, that has a stream plane attached, but
      * whose stream has not yet drawn the first frame → since when it has been waiting (real
@@ -626,9 +628,9 @@ export default function StageView() {
     /** A strict tick: probes, generate snapshots and the settle catch-up all wait for it (returns `undefined` when there is no gl plane, so as not to cost an extra microtask) */
     const glStrict = (sec: number) => gl.beat({ strict: true, t: sec }) ?? undefined;
     const presentStreams = (sec: number) => {
-      // This must also run when there is no stream plane but there are over-budget layers: their position
-      // rectangles change with the playhead
-      if (ref.current.role !== "front" || (!ref.current.streamPlanes.length && !player.hasOver)) return;
+      // This must also run when there is no active stream plane yet, if there are over-budget layers
+      // (position rectangles move with the playhead) or standby warm-decode/cache planes
+      if (ref.current.role !== "front" || (!ref.current.streamPlanes.length && !player.hasOver && !player.hasWarm)) return;
       player.present(sec);
     };
 
@@ -1760,6 +1762,81 @@ export default function StageView() {
       const fromFrame = Math.round(fromSec * fps);
       let playStart = realNow();
       ref.current.beatRunning = true;
+      /**
+       * Synchronously promote any standby `warm: "decode"` heavy stream plane whose `originFrame`
+       * this beat just entered (before `flushSync(() => setT(sec))`), and prune exited clips from
+       * `parentSuppressed`. Eliminates the 1-beat RPC round-trip lag at card boundaries so newly
+       * entering heavy cards never live-render for a frame and immediately paint their pre-decoded
+       * first frame on the entry beat with zero placeholder flash.
+       */
+      const promoteWarmForBeat = (sec: number, frame: number): void => {
+        const plan = ref.current.plan?.plan ?? null;
+        const localOnly = localOnlyAt(sec);
+        const warm = ref.current.warmStreamPlanes;
+        const promoted: StreamPlaneRequest[] = [];
+        const remainingWarm: StreamPlaneRequest[] = [];
+        for (const wp of warm) {
+          if (streamLayerHas(wp, frame) && wp.clipIds.every((id) => pipelineAt(plan, id, sec) === "heavy" || localOnly.has(id))) {
+            promoted.push(wp);
+          } else {
+            remainingWarm.push(wp);
+          }
+        }
+        let suppressedChanged = false;
+        let nextParent: Set<string> | null = null;
+        const ensureParent = () => (nextParent ??= new Set(ref.current.parentSuppressed));
+        if (promoted.length) {
+          ref.current.warmStreamPlanes = remainingWarm;
+          const planeKey = (g: { clipIds: readonly string[]; key?: string; plane?: string }) =>
+            `${g.clipIds.join(",")}#${g.key ?? ""}${g.plane === "stage" ? "@stage" : ""}`;
+          const existing = new Set(ref.current.streamPlanes.map(planeKey));
+          const addedGroups: StreamPlaneGroup[] = [];
+          const clearWaiting: string[] = [];
+          for (const wp of promoted) {
+            const k = planeKey(wp);
+            if (!existing.has(k)) {
+              existing.add(k);
+              addedGroups.push({
+                clipIds: [...wp.clipIds],
+                ...(wp.key ? { key: wp.key } : {}),
+                ...(wp.ranges ? { ranges: wp.ranges.map((r) => [r[0], r[1]] as [number, number]) } : {}),
+                ...(Number.isInteger(wp.originFrame) ? { originFrame: wp.originFrame } : {}),
+                ...(wp.plane === "stage" ? { plane: "stage" as const } : {}),
+              });
+            }
+            for (const id of wp.clipIds) {
+              if (!ref.current.parentSuppressed.has(id)) {
+                ensureParent().add(id);
+                suppressedChanged = true;
+              }
+              if (ref.current.streamWaiting.has(id)) clearWaiting.push(id);
+            }
+          }
+          if (addedGroups.length) ref.current.streamPlanes = [...ref.current.streamPlanes, ...addedGroups];
+          if (clearWaiting.length) {
+            const rest = new Map(ref.current.streamWaiting);
+            for (const id of clearWaiting) rest.delete(id);
+            setStreamWaiting(rest);
+            suppressedChanged = true;
+          }
+          player.promoteWarm(promoted);
+        }
+        // Prune exited clips from `parentSuppressed` so they do not linger in `traceFallback` as
+        // `placeholder-delay` for 1-2 beats while waiting for the parent's `setSuppressed` RPC
+        for (const id of ref.current.parentSuppressed) {
+          const clip = clipById(id) ?? (isFlatClipId(id) ? flatClipOf(p, id)?.clip ?? null : null);
+          if (clip && !cardMountedAt(clip, sec)) {
+            ensureParent().delete(id);
+            suppressedChanged = true;
+          }
+        }
+        if (suppressedChanged && nextParent) {
+          ref.current.parentSuppressed = nextParent;
+          applySuppressed();
+        } else if (suppressedChanged) {
+          applySuppressed();
+        }
+      };
       try {
         for (let n = 1; ; n++) {
           // Check `paused` / role at the start of each beat (E0)
@@ -1770,6 +1847,7 @@ export default function StageView() {
           /* ---- One beat's work ---- */
           ref.current.t = sec;
           ref.current.cardCost.clear();
+          promoteWarmForBeat(sec, frame);
           flushSync(() => setT(sec));
           clock.advanceTo(sec * 1000, { step: period, onFrame: (ms) => pinner.sync(ms, skipWrappers()) });
           // Attach heavy cards to the stream (K5 / G5): if the frame for this beat is at hand, draw it now; otherwise keep the previous one or leave it transparent. Never wait for it
@@ -2355,6 +2433,7 @@ export default function StageView() {
           ref.current.deferredSettle.clear();
           ref.current.settledHeld = new Set();
           ref.current.streamPlanes = [];
+          ref.current.warmStreamPlanes = [];
           // 3. Stop `streamPlayer` and `close()` all `VideoFrame`s (R8)
           player.stop();
           ref.current.settling = new Map();
@@ -2621,13 +2700,34 @@ export default function StageView() {
       async setStreamPlanes(planes) {
         if (ref.current.role !== "front") {
           ref.current.streamPlanes = [];
+          ref.current.warmStreamPlanes = [];
           player.stop();
           commitPlanes();
           return { ok: true as const };
         }
         const sent = (Array.isArray(planes) ? planes : []).filter((g) => Array.isArray(g?.clipIds) && g.clipIds.length);
         // Those the parent page marked `over` exceed the budget on this beat: no stream plane is mounted and no decoder built; they are only handed to the player to fetch the manifest (the placeholder is placed by the position rectangle in the manifest)
-        const incoming = sent.filter((g) => !g.over);
+        // Those marked `warm` are prewarm hints (`"decode"` = standby pre-decode track without DOM canvas; `"cache"` = background HTTP cache warm)
+        const incoming = sent.filter((g) => !g.over && !g.warm);
+        const rawWarmDecode = sent.filter((g) => !g.over && g.warm === "decode").map((g) => ({
+          clipIds: g.clipIds.map(String),
+          ...(typeof g.key === "string" && g.key ? { key: g.key } : {}),
+          ...(Array.isArray(g.ranges) ? { ranges: g.ranges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
+          ...(Array.isArray(g.denseRanges) ? { denseRanges: g.denseRanges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
+          ...(Number.isInteger(g.originFrame) && (g.originFrame as number) >= 0 ? { originFrame: g.originFrame as number } : {}),
+          ...(g.plane === "stage" ? { plane: "stage" as const } : {}),
+          ...(g.first === true ? { first: true as const } : {}),
+          warm: "decode" as const,
+        }));
+        const warmCache: StreamPlaneRequest[] = sent.filter((g) => !g.over && g.warm === "cache").map((g) => ({
+          clipIds: g.clipIds.map(String),
+          ...(typeof g.key === "string" && g.key ? { key: g.key } : {}),
+          ...(Array.isArray(g.ranges) ? { ranges: g.ranges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
+          ...(Array.isArray(g.denseRanges) ? { denseRanges: g.denseRanges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
+          ...(Number.isInteger(g.originFrame) && (g.originFrame as number) >= 0 ? { originFrame: g.originFrame as number } : {}),
+          ...(g.plane === "stage" ? { plane: "stage" as const } : {}),
+          warm: "cache" as const,
+        }));
         const over = sent.filter((g) => g.over).map((g) => ({
           clipIds: g.clipIds.map(String),
           ...(typeof g.key === "string" && g.key ? { key: g.key } : {}),
@@ -2636,9 +2736,33 @@ export default function StageView() {
           ...(g.manifest && typeof g.manifest === "object" && g.manifest.segments ? { manifest: g.manifest } : {}),
           over: true as const,
         }));
+        const fps = Math.max(1, ref.current.project?.fps || 30);
+        // Guard against a stale pre-entry `setStreamPlanes` RPC arriving right after `runBeatLoop`
+        // already promoted an entering `warm: "decode"` plane on the current beat: keep it active.
+        const warmDecode: StreamPlaneRequest[] = [];
+        const promotedHere: StreamPlaneRequest[] = [];
+        const incomingIds = new Set(incoming.map((g) => `${g.clipIds.join(",")}#${g.key ?? ""}${g.plane === "stage" ? "@stage" : ""}`));
+        if (ref.current.beatRunning && rawWarmDecode.length) {
+          const sec = ref.current.t;
+          const curFrame = Math.max(0, Math.round(sec * fps + 1e-6));
+          const plan = ref.current.plan?.plan ?? null;
+          const localOnly = localOnlyAt(sec);
+          for (const wp of rawWarmDecode) {
+            const k = `${wp.clipIds.join(",")}#${wp.key ?? ""}${wp.plane === "stage" ? "@stage" : ""}`;
+            if (incomingIds.has(k)) continue;
+            if (streamLayerHas(wp, curFrame) && wp.clipIds.every((id) => pipelineAt(plan, id, sec) === "heavy" || localOnly.has(id))) {
+              promotedHere.push(wp);
+            } else {
+              warmDecode.push(wp);
+            }
+          }
+        } else {
+          warmDecode.push(...rawWarmDecode);
+        }
+        const activeIncoming = promotedHere.length ? [...incoming, ...promotedHere] : incoming;
         const groupsOf = (list: readonly { clipIds: readonly string[]; plane?: string }[]) => list.map((g) => `${g.clipIds.join(",")}${g.plane === "stage" ? "@stage" : ""}`).join("|");
         const before = groupsOf(ref.current.streamPlanes);
-        ref.current.streamPlanes = incoming.map((g) => ({
+        ref.current.streamPlanes = activeIncoming.map((g) => ({
           clipIds: g.clipIds.map(String),
           ...(typeof g.key === "string" && g.key ? { key: g.key } : {}),
           ...(Array.isArray(g.ranges) ? { ranges: g.ranges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
@@ -2647,6 +2771,18 @@ export default function StageView() {
           // A stream that depends on a lower layer: produced in stage coordinates, with the canvas mounted under the stage root (`[data-pc-group-plane]` of `Stage`), not inside the wrapper
           ...(g.plane === "stage" ? { plane: "stage" as const } : {}),
         }));
+        ref.current.warmStreamPlanes = warmDecode;
+        if (promotedHere.length) {
+          const nextParent = new Set(ref.current.parentSuppressed);
+          let supChanged = false;
+          for (const wp of promotedHere) {
+            for (const id of wp.clipIds) if (!nextParent.has(id)) { nextParent.add(id); supChanged = true; }
+          }
+          if (supChanged) {
+            ref.current.parentSuppressed = nextParent;
+            applySuppressed();
+          }
+        }
         /*
          * The stream plane of an online page additionally carries the manifest and bytes (`PushedStreamSource` in
          * `streamPlayer.ts`), and arrives once per fetched segment during playback; `Stage` only looks at
@@ -2655,15 +2791,19 @@ export default function StageView() {
          * still commits every time.
          */
         if (!ONLINE || groupsOf(ref.current.streamPlanes) !== before) commitPlanes();
-        const fps = Math.max(1, ref.current.project?.fps || 30);
-        // The manifest and bytes go only to the player, not into `ref.current.streamPlanes` (that copy goes into React's props)
+        // The manifest, bytes, `first`, and `denseRanges` go only to the player, not into `ref.current.streamPlanes` (that copy goes into React's props)
         player.setPlanes(ref.current.streamPlanes.map((p, i) => {
-          const g = incoming[i];
+          const g = activeIncoming[i];
           const manifest = g.manifest && typeof g.manifest === "object" && g.manifest.bound && g.manifest.segments && g.manifest.inits ? g.manifest : null;
           // Lowest tier: the `first` the parent page carries (decode only the first frame of each segment) goes only to the player, and like the manifest and bytes does not go into React's props
-          const base = g.first === true ? { ...p, first: true as const } : p;
+          const denseRanges = Array.isArray(g.denseRanges) ? g.denseRanges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) : undefined;
+          const base = {
+            ...p,
+            ...(g.first === true ? { first: true as const } : {}),
+            ...(denseRanges ? { denseRanges } : {}),
+          };
           return manifest ? { ...base, manifest, ...(g.blocks && typeof g.blocks === "object" ? { blocks: g.blocks } : {}) } : base;
-        }), fps, over);
+        }), fps, over, warmDecode, warmCache);
         // Cards waiting for the stream to draw its first frame, whose stream plane was removed: stop waiting (those the parent page still names are hidden on the spot, falling back to the snapshot / placeholder)
         if (ref.current.streamWaiting.size) {
           const gone = [...ref.current.streamWaiting.keys()].filter((id) => !planeOf(id));

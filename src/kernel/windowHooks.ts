@@ -128,11 +128,21 @@ export interface StreamPlaneRequest {
   plane?: "stage";
   key?: string;
   ranges?: Array<[number, number]>;
+  /** Closed interval of ready full-density (`stride === 1`) segment numbers (local/embed mode: signals Pass 1 → Pass 2 upgrade so cached manifests and standby pre-decodes refresh immediately) */
+  denseRanges?: Array<[number, number]>;
   originFrame?: number;
   first?: true;
   over?: true;
   manifest?: StreamManifest;
   blocks?: Record<string, ArrayBuffer>;
+  /**
+   * Prewarm hint (local/embed mode only; omitted for active on-screen planes):
+   * - `"decode"`: upcoming stream within the lookahead window — pre-create a standby `StreamTrack`
+   *   (no DOM `<canvas>` yet) and pre-decode `originFrame` + initial segments.
+   * - `"cache"`: ready stream further away on the timeline — silently warm manifest/init/segments
+   *   into the browser HTTP cache when foreground playback is idle.
+   */
+  warm?: "decode" | "cache";
 }
 
 export interface SettleResult {

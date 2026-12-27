@@ -26,7 +26,7 @@ import { contentStartOf } from "./timeline/utils";
 import { startAssetTiers, tierHashes, useTierHashes } from "./media/assetTiers";
 import { startTierBackfill } from "./io/mediaUpload";
 import { backfillHooks } from "./sync/backfillUpload";
-import { clearSettled, currentReadyIndex, localOnlyOf, markBaselineReset, noteSettled, pendingDemotes, setCostResolver, setSnapshotArrive, setSnapshotSource, snapshotFeedDebug, stopSnapshotFeed, streamPlanesAt, suppressedAt, syncSnapshotSubscription } from "./snapshotFeed";
+import { activeStreamDenseDigest, attachDenseRanges, clearSettled, currentReadyIndex, localOnlyOf, markBaselineReset, noteSettled, pendingDemotes, setCostResolver, setSnapshotArrive, setSnapshotSource, snapshotFeedDebug, stopSnapshotFeed, streamPlanesAt, suppressedAt, syncSnapshotSubscription, warmStreamPlanesAt } from "./snapshotFeed";
 import { OnlineSnapshotSource, activeOnlineSource, applyReadyMessage, setActiveOnlineSource } from "../render/snapshotSource";
 import { StreamPlaneSender } from "../render/streamPlayer";
 import { notePlayFrame, notePlayRunStart, playingSwapTargets, runPlayingSwap, runSettleSwap, setSwapHost, stageSwapDebug, stageSwapPlayingDebug, stageSwapTrace, swapInFlight } from "./stageSwap";
@@ -1534,16 +1534,22 @@ export function Preview(props: { variant?: "mobile" | "framed" } = {}) {
    *     (`settleLayersAt`), and layers already drawn are no longer hidden by suppression.
    */
   const syncPlanes = useCallback((s: StageRpcClient, head: { project: ReturnType<typeof getState>["project"]; t: number; playing: boolean; single: boolean; sparseOnly: boolean }) => {
-    const planes = streamPlanesAt(head);
+    const activePlanes = streamPlanesAt(head);
+    const warmPlanes = !ONLINE ? warmStreamPlanesAt(head, activePlanes) : [];
+    const combinedPlanes = warmPlanes.length ? [...activePlanes, ...warmPlanes] : activePlanes;
+    const planes = !ONLINE ? attachDenseRanges(head.project, combinedPlanes) : combinedPlanes;
     /*
      * Online page: stream manifests and bytes are sent to the stage along with the stream plane (see
      * `StreamPlaneSender` at the handshake). When there is a stream plane, the online source's
      * `streamRev` is also included in the comparison key: when the same segment switches files (a sparse
      * segment replaced by a full-density one) the ready ranges do not change at all, so comparing ranges
      * alone would not resend; it must also be resent when the visible stage is swapped for another one.
+     * Local/embed mode (`!ONLINE`): include `activeStreamDenseDigest` and `denseRanges` so Pass 1
+     * sparse → Pass 2 full-density upgrades re-deliver even when `ranges` is unchanged.
      */
     const pushed = ONLINE && planes.length > 0;
-    const planesKey = JSON.stringify(planes) + (pushed ? `#${activeOnlineSource()?.streamRev ?? 0}` : "");
+    const denseDigest = !ONLINE && activePlanes.length > 0 ? `#d:${activeStreamDenseDigest(head.project, activePlanes)}` : "";
+    const planesKey = JSON.stringify(planes) + denseDigest + (pushed ? `#${activeOnlineSource()?.streamRev ?? 0}` : "");
     if (planesKey !== streamPlanesRef.current || (pushed && streamPlanesStageRef.current !== s)) {
       streamPlanesRef.current = planesKey;
       streamPlanesStageRef.current = s;
