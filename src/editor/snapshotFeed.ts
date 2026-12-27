@@ -831,6 +831,53 @@ export function attachDenseRanges(project: Project, planes: readonly StreamPlane
   });
 }
 
+export interface PlaneSyncState {
+  planesKey: string;
+  planesStage: unknown;
+  suppressedKey: string;
+}
+
+export interface PlaneSyncTarget {
+  setStreamPlanes(planes: StreamPlaneRequest[]): Promise<unknown>;
+  setSuppressed(ids: string[]): Promise<unknown>;
+}
+
+/**
+ * Compute and deliver `setStreamPlanes` + `setSuppressed` to a stage client when changed.
+ * In local/embed mode (`online === false`), merges `warmStreamPlanesAt`, attaches `denseRanges`
+ * from the ready index, and includes `activeStreamDenseDigest` in the change-detection key so
+ * Pass 1 sparse → Pass 2 full-density upgrades re-deliver even when `ranges` is unchanged.
+ */
+export function syncStagePlanes(
+  target: PlaneSyncTarget,
+  head: Playhead,
+  state: PlaneSyncState,
+  opts: { online: boolean; streamRev?: number },
+): { sentPlanes: boolean; sentSuppressed: boolean; planes: StreamPlaneRequest[] } {
+  const activePlanes = streamPlanesAt(head);
+  const warmPlanes = !opts.online ? warmStreamPlanesAt(head, activePlanes) : [];
+  const combinedPlanes = warmPlanes.length ? [...activePlanes, ...warmPlanes] : activePlanes;
+  const planes = !opts.online ? attachDenseRanges(head.project, combinedPlanes) : combinedPlanes;
+  const pushed = opts.online && planes.length > 0;
+  const denseDigest = !opts.online && activePlanes.length > 0 ? `#d:${activeStreamDenseDigest(head.project, activePlanes)}` : "";
+  const planesKey = JSON.stringify(planes) + denseDigest + (pushed ? `#${opts.streamRev ?? 0}` : "");
+  let sentPlanes = false;
+  if (planesKey !== state.planesKey || (pushed && state.planesStage !== target)) {
+    state.planesKey = planesKey;
+    state.planesStage = target;
+    sentPlanes = true;
+    void target.setStreamPlanes(planes).catch(() => {});
+  }
+  const want = (!head.playing && head.single ? suppressedAt({ ...head, playing: true }) : suppressedAt(head)).join("|");
+  let sentSuppressed = false;
+  if (want !== state.suppressedKey) {
+    state.suppressedKey = want;
+    sentSuppressed = true;
+    void target.setSuppressed(want ? want.split("|") : []).catch(() => {});
+  }
+  return { sentPlanes, sentSuppressed, planes };
+}
+
 /**
  * Which cards to suppress at this moment. During playback: all heavy cards (C5 / K5), plus those waiting for
  * the swap after the background rerun.
