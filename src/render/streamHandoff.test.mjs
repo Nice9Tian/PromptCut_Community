@@ -704,3 +704,153 @@ test("Test 4 (Pass 1 sparse → Pass 2 denseRanges upgrade): immediately invalid
   player.stop();
   assert.equal(frames.open, 0);
 });
+
+/* ======================================================================== *
+ * Test 5: prefetchAhead does not replace an in-use next segment mid-segment
+ * ======================================================================== */
+
+test("Test 5 (prefetchAhead mid-segment safety): does not delete or refetch segment s=curSeg+1 once pump() has already started feeding past segmentStart(s)", async () => {
+  const fixture = buildStreamBytes(0, 44, { clipId: "c5", key: "K5", stride: 1 }); // 3 segments: 0, 1, 2
+  const segFetches = [];
+  const source = {
+    async manifest() {
+      return { ...fixture.manifest, segments: { ...fixture.manifest.segments } };
+    },
+    async init() { return fixture.copy(fixture.init); },
+    async segment(_k, file) {
+      segFetches.push(file);
+      return fixture.copy(fixture.files.get(file));
+    },
+  };
+
+  const canvas = fakeCanvas("c5");
+  const root = { querySelector: () => canvas, contains: (el) => el === canvas };
+  const player = new StreamPlayer({ root: () => root, source });
+  player.setPlanes([fixture.plane], FPS);
+
+  // Advance forward playback through segment 0 until frame 10 so pump() has already fed into segment 1 (nextFeed > 15)
+  player.present(0);
+  await until(() => player.diag().tracks[0]?.lastDrawn === 0, "drew frame 0");
+  for (let f = 1; f <= 10; f++) {
+    player.present(f / FPS);
+    await flush();
+  }
+  assert.ok(player.diag().tracks[0].lastDrawn === 10);
+  const seg1FetchesBefore = segFetches.filter((file) => file.startsWith("1-")).length;
+  assert.equal(seg1FetchesBefore, 1, "segment 1 fetched once initially");
+
+  // Simulate Pass 2 replacing segment 1's file in the manifest while playhead is still in segment 0 (frame 10..11)
+  // and decoder has already fed mid-segment frames of segment 1
+  fixture.densify(1);
+  // Force a manifest refresh so track.manifest points to the replaced segment 1 file
+  const densePlane = { ...fixture.plane, denseRanges: [[0, 2]] };
+  player.setPlanes([densePlane], FPS);
+  player.present(11 / FPS);
+  await flush();
+  player.present(12 / FPS);
+  await flush();
+
+  // Because nextFeed is already > segmentStart(1), prefetchAhead must NOT delete/refetch segment 1 mid-segment
+  assert.equal(
+    segFetches.filter((file) => file.startsWith("1-")).length,
+    1,
+    `in-use segment 1 must not be refetched mid-segment (fetches: ${JSON.stringify(segFetches)})`,
+  );
+  // Playback across the boundary into segment 1 continues cleanly with zero decode errors
+  for (let f = 13; f <= 20; f++) {
+    player.present(f / FPS);
+    await flush();
+  }
+  assert.equal(player.diag().tracks[0].errors, 0, "zero decode errors across segment 1 boundary");
+  assert.equal(player.diag().tracks[0].lastDrawn, 20, "played cleanly through segment 1");
+
+  player.stop();
+  assert.equal(frames.open, 0);
+});
+
+/* ======================================================================== *
+ * Test 6: runCacheWarm yield to foregroundBusy() reschedules after finally
+ * ======================================================================== */
+
+test("Test 6 (runCacheWarm yield rescheduling): yielding to foregroundBusy() mid-run schedules a retry after clearing cacheWarmRunning and completes without stalling", async () => {
+  const fgFixture = buildStreamBytes(0, 29, { clipId: "fg", key: "KFG", stride: 1 });
+  const bgFixture = buildStreamBytes(300, 329, { clipId: "bg", key: "KBG", stride: 1 }); // 2 segments
+
+  let releaseFgSeg = null;
+  let fgBlockedOnce = false;
+  const warmedBg = [];
+
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (opts?.signal?.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+    if (u.includes("/KFG/manifest")) {
+      return { ok: true, status: 200, json: async () => ({ ...fgFixture.manifest, segments: { ...fgFixture.manifest.segments } }) };
+    }
+    if (u.includes("/KBG/manifest")) {
+      return { ok: true, status: 200, json: async () => ({ ...bgFixture.manifest, segments: { ...bgFixture.manifest.segments } }) };
+    }
+    if (u.includes("/KFG/init/")) {
+      return { ok: true, status: 200, arrayBuffer: async () => fgFixture.copy(fgFixture.init) };
+    }
+    if (u.includes("/KBG/init/")) {
+      // Right as runCacheWarm finishes KBG's init fetch, expose seg 1 on fg and trigger a foreground
+      // segment fetch so the next `if (this.foregroundBusy())` yield branch inside runCacheWarm's try block fires
+      if (!fgBlockedOnce) {
+        fgBlockedOnce = true;
+        player.setPlanes([fgPlane01], FPS, [], [], [bgCachePlane]);
+        player.present(15 / FPS);
+      }
+      return { ok: true, status: 200, arrayBuffer: async () => bgFixture.copy(bgFixture.init) };
+    }
+    if (u.includes("/KFG/seg/")) {
+      const file = decodeURIComponent(u.split("/seg/")[1]);
+      if (file === "1-s1.m4s" && !releaseFgSeg) {
+        await new Promise((resolve) => { releaseFgSeg = resolve; });
+      }
+      return { ok: true, status: 200, arrayBuffer: async () => fgFixture.copy(fgFixture.files.get(file)) };
+    }
+    if (u.includes("/KBG/seg/")) {
+      const file = decodeURIComponent(u.split("/seg/")[1]);
+      warmedBg.push(file);
+      return { ok: true, status: 200, arrayBuffer: async () => bgFixture.copy(bgFixture.files.get(file)) };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const http = new HttpStreamSource(async () => "http://prerender.test");
+  const fgCanvas = fakeCanvas("fg");
+  const root = {
+    querySelector: (sel) => (sel.includes("fg") ? fgCanvas : null),
+    contains: (el) => el === fgCanvas,
+  };
+  const player = new StreamPlayer({ root: () => root, source: http });
+
+  // Active plane only exposes seg 0 initially; warmCache has KBG
+  const fgPlane0 = { ...fgFixture.plane, ranges: [[0, 0]] };
+  const fgPlane01 = { ...fgFixture.plane, ranges: [[0, 1]] };
+  const bgCachePlane = { ...bgFixture.plane, warm: "cache" };
+  player.setPlanes([fgPlane0], FPS, [], [], [bgCachePlane]);
+  player.present(0);
+  await until(() => player.diag().tracks[0]?.lastDrawn === 0, "fg drew seg 0");
+
+  // First cache-warm tick warms KFG seg 0 (40ms delay), then polite-pacing (30ms) moves on to KBG
+  await advance(50);
+  await advance(40);
+  await flush();
+  assert.ok(fgBlockedOnce, "foreground fetch started while runCacheWarm was running");
+  assert.ok(releaseFgSeg, "foreground seg 1 fetch is in-flight");
+  assert.equal(warmedBg.length, 0, "background cache warm yielded before warming KBG seg 0");
+
+  // Finish foreground fetch without calling player.present() again; the rescheduled 150ms timer alone must resume warming
+  releaseFgSeg();
+  await flush();
+  for (let i = 0; i < 8; i++) await advance(160);
+
+  assert.ok(
+    warmedBg.includes("0-s1.m4s") && warmedBg.includes("1-s1.m4s"),
+    `background cache warm resumed after yield without another present() call (got ${JSON.stringify(warmedBg)})`,
+  );
+
+  player.stop();
+  assert.equal(frames.open, 0);
+});

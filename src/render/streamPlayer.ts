@@ -1258,7 +1258,14 @@ class StreamTrack {
       if (!meta) { this.loadManifest(true); break; }
       if (!this.inits.has(meta.init)) this.loadInit(meta.init);
       const held = this.segments.get(s);
-      if (held && held.file !== meta.file) this.segments.delete(s);
+      // Do not replace a held segment once the decoder has started feeding past its IDR boundary:
+      // `pump()` switches files only at segment starts (`nextFeed === segmentStart(s)`) so delta
+      // frames from a different encoding are never spliced mid-segment.
+      const inUse = this.nextFeed !== null && this.nextFeed > this.segmentStart(s);
+      if (held && held.file !== meta.file) {
+        if (inUse) continue;
+        this.segments.delete(s);
+      }
       if (!this.segments.has(s) && !this.fetching.has(s)) this.loadSegment(s);
     }
   }
@@ -1564,15 +1571,15 @@ class StreamTrack {
     }
     if (!this.inits.has(meta.init)) this.loadInit(meta.init);
     // Evict any cached segments whose file changed in the refreshed manifest (e.g. Pass 1 sparse → Pass 2 dense)
-    let curReplaced = false;
+    let fedReplaced = false;
     for (const [k, segData] of [...this.segments]) {
       const segMeta = this.manifest.segments[String(k)];
       if (segMeta && segData.file !== segMeta.file) {
         this.segments.delete(k);
-        if (k === seg) curReplaced = true;
+        if (k === seg || (this.nextFeed !== null && this.nextFeed > this.segmentStart(k))) fedReplaced = true;
       }
     }
-    if (curReplaced) {
+    if (fedReplaced) {
       this.resetDecode();
       this.nextFeed = null;
     }
@@ -2463,6 +2470,7 @@ export class StreamPlayer {
     this.cacheWarmController = controller;
     this.cacheWarmRunning = true;
     const { signal } = controller;
+    let rescheduleDelayMs: number | null = null;
     try {
       const candidates = [...this.planes, ...this.warmDecodePlanes, ...this.warmCachePlanes];
       const seenKeys = new Set<string>();
@@ -2472,7 +2480,7 @@ export class StreamPlayer {
         if (plane.manifest || !plane.key || seenKeys.has(plane.key)) continue;
         seenKeys.add(plane.key);
         if (this.foregroundBusy()) {
-          this.scheduleCacheWarm(150);
+          rescheduleDelayMs = 150;
           return;
         }
         let manifest: StreamManifest;
@@ -2500,7 +2508,7 @@ export class StreamPlayer {
         });
         if (manifestStale) {
           if (this.foregroundBusy()) {
-            this.scheduleCacheWarm(150);
+            rescheduleDelayMs = 150;
             return;
           }
           http.invalidateManifest(plane.key);
@@ -2519,7 +2527,7 @@ export class StreamPlayer {
           const segId = `${plane.key}/seg/${meta.file}`;
           if (this.cacheWarmed.has(segId)) continue;
           if (this.foregroundBusy()) {
-            this.scheduleCacheWarm(150);
+            rescheduleDelayMs = 150;
             return;
           }
           try {
@@ -2529,7 +2537,7 @@ export class StreamPlayer {
           }
           if (this.stopped || this.proxy || signal.aborted) return;
           if (this.foregroundBusy()) {
-            this.scheduleCacheWarm(150);
+            rescheduleDelayMs = 150;
             return;
           }
           try {
@@ -2542,16 +2550,19 @@ export class StreamPlayer {
           }
           // Polite pacing: warm one segment at a time and yield to the event loop before the next
           if (!this.stopped && !this.proxy && !signal.aborted) {
-            this.cacheWarmRunning = false;
-            if (this.cacheWarmController === controller) this.cacheWarmController = null;
-            this.scheduleCacheWarm(30);
+            rescheduleDelayMs = 30;
             return;
           }
         }
       }
     } finally {
-      this.cacheWarmRunning = false;
-      if (this.cacheWarmController === controller) this.cacheWarmController = null;
+      if (this.cacheWarmController === controller) {
+        this.cacheWarmController = null;
+        this.cacheWarmRunning = false;
+      }
+      if (rescheduleDelayMs !== null && !this.stopped && !this.proxy && !signal.aborted) {
+        this.scheduleCacheWarm(rescheduleDelayMs);
+      }
     }
   }
 
