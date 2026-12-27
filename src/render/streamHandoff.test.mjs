@@ -568,3 +568,139 @@ test("Test 3C (warmStreamPlanesAt): selects near-term warm:'decode' and far-term
   assert.equal(warmSparse[1].warm, "cache");
   assert.equal(warmSparse[1].first, undefined);
 });
+
+/* ======================================================================== *
+ * Test 4: Pass 1 sparse → Pass 2 full-density (`denseRanges`) upgrade while paused
+ * ======================================================================== */
+
+test("Test 4 (Pass 1 sparse → Pass 2 denseRanges upgrade): immediately invalidates cached manifest, upgrades standby StreamTrack and HTTP cache warm to full-density, and draws dense first frame synchronously on handoff", async () => {
+  // 1. Verify snapshotFeed denseRanges helpers keep streamPlanesAt unchanged while exposing denseRanges delta
+  let pushReady = null;
+  feed.setSnapshotSource({
+    subscribeReady(_s, _r, cb) { pushReady = cb; return () => {}; },
+    async fetchSnapshot() { return ""; },
+  });
+  feed.syncSnapshotSubscription(() => {});
+
+  const project = {
+    version: 1, name: "pass12", width: 1920, height: 1080, fps: FPS, duration: 10, media: [],
+    tracks: [{
+      id: "t1", name: "t1",
+      clips: [
+        { id: "cardA", cardId: "heavy-a", start: 0, end: 4, params: {} },
+        { id: "cardB", cardId: "heavy-b", start: 4, end: 7, params: {} },
+      ],
+    }],
+  };
+  mockPlan = {
+    segments: [{ fromSec: 0, toSec: 10, heavy: new Set(["cardA", "cardB"]), light: new Set() }],
+  };
+
+  pushReady({ type: "layer", clipId: "cardA", kind: "stream", key: "KA", originFrame: 0, ranges: [[0, 7]], denseRanges: [] });
+  pushReady({ type: "layer", clipId: "cardB", kind: "stream", key: "KB", originFrame: 120, ranges: [[0, 5]], denseRanges: [] });
+
+  const head = { project, t: 0, playing: false };
+  const activePass1 = feed.streamPlanesAt(head);
+  assert.deepEqual(activePass1, [{ clipIds: ["cardA"], key: "KA", ranges: [[0, 7]], originFrame: 0 }], "streamPlanesAt remains unchanged without denseRanges");
+  const digestPass1 = feed.activeStreamDenseDigest(project, activePass1);
+  const warmPass1 = feed.warmStreamPlanesAt(head, activePass1);
+  assert.deepEqual(warmPass1[0].denseRanges, []);
+
+  // Pass 2 completes: ranges unchanged, only denseRanges advances
+  pushReady({ type: "layer", clipId: "cardA", kind: "stream", key: "KA", originFrame: 0, ranges: [[0, 7]], denseRanges: [[0, 7]] });
+  pushReady({ type: "layer", clipId: "cardB", kind: "stream", key: "KB", originFrame: 120, ranges: [[0, 5]], denseRanges: [[0, 5]] });
+
+  const activePass2 = feed.streamPlanesAt(head);
+  assert.deepEqual(activePass2, activePass1, "streamPlanesAt return value stays 100% unchanged");
+  const digestPass2 = feed.activeStreamDenseDigest(project, activePass2);
+  assert.notEqual(digestPass2, digestPass1, "activeStreamDenseDigest detects Pass 2 upgrade even when ranges did not change");
+  const attached = feed.attachDenseRanges(project, activePass2);
+  assert.deepEqual(attached[0].denseRanges, [[0, 7]]);
+  const warmPass2 = feed.warmStreamPlanesAt(head, activePass2);
+  assert.deepEqual(warmPass2[0].denseRanges, [[0, 5]]);
+
+  // 2. End-to-end HttpStreamSource + StreamPlayer standby warm + runCacheWarm Pass 1 → Pass 2 upgrade
+  const fixture = buildStreamBytes(120, 209, { clipId: "cardB", key: "KB", stride: SEGMENT_FRAMES }); // 6 segments (0..5)
+  const fetchedFiles = [];
+  let manifestFetches = 0;
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/manifest")) {
+      manifestFetches++;
+      return { ok: true, status: 200, json: async () => ({ ...fixture.manifest, segments: { ...fixture.manifest.segments } }) };
+    }
+    if (u.includes("/init/")) {
+      return { ok: true, status: 200, arrayBuffer: async () => fixture.copy(fixture.init) };
+    }
+    if (u.includes("/seg/")) {
+      const file = decodeURIComponent(u.split("/seg/")[1]);
+      fetchedFiles.push(file);
+      return { ok: true, status: 200, arrayBuffer: async () => fixture.copy(fixture.files.get(file)) };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const http = new HttpStreamSource(async () => "http://prerender.test");
+  let mountedCanvas = null;
+  const root = {
+    querySelector: (sel) => (mountedCanvas && sel.includes("cardB") ? mountedCanvas : null),
+    contains: (el) => el === mountedCanvas,
+  };
+  const player = new StreamPlayer({ root: () => root, source: http });
+
+  // Pass 1 complete while paused at t = 0s: standby track & background warm fetch sparse segments
+  const planePass1 = { ...fixture.plane, denseRanges: [], warm: "decode" };
+  player.setPlanes([], FPS, [], [planePass1]);
+  player.present(0);
+  await until(() => player.diag().tracks[0]?.held >= 1 && player.diag().tracks[0]?.seekTarget === null, "Pass 1 standby decoded sparse seg 0");
+  // Let runCacheWarm warm all 6 sparse segments
+  for (let i = 0; i < 10; i++) await advance(60);
+  assert.equal(manifestFetches, 1);
+  assert.ok(fetchedFiles.includes("0-s15.m4s") && fetchedFiles.includes("5-s15.m4s"), `Pass 1 warmed sparse segments: ${JSON.stringify(fetchedFiles)}`);
+
+  // Pass 2 completes immediately (do NOT advance past MANIFEST_REFRESH_MS!)
+  const manifestBeforePass2 = manifestFetches;
+  for (let s = 0; s <= 5; s++) fixture.densify(s);
+  const planePass2 = { ...fixture.plane, denseRanges: [[0, 5]], warm: "decode" };
+  player.setPlanes([], FPS, [], [planePass2]);
+  player.present(0);
+
+  // Standby StreamTrack immediately invalidates old manifest, fetches dense 0-s1.m4s, and re-decodes full-density originFrame
+  await until(() => fetchedFiles.includes("0-s1.m4s") && player.diag().tracks[0]?.held >= 1 && player.diag().tracks[0]?.seekTarget === null, "Pass 2 standby upgraded to dense 0-s1.m4s without waiting 2s");
+  assert.ok(manifestFetches > manifestBeforePass2, "Pass 2 denseRanges invalidated cached Pass 1 manifest immediately");
+  // Let runCacheWarm warm remaining dense segments into browser HTTP cache
+  for (let i = 0; i < 12; i++) await advance(60);
+  for (let s = 0; s <= 5; s++) {
+    assert.ok(fetchedFiles.includes(`${s}-s1.m4s`), `Pass 2 full-density segment ${s}-s1.m4s should be warmed into HTTP cache (got ${JSON.stringify(fetchedFiles)})`);
+  }
+
+  // Play enters Card B at t = 4.0s (frame 120) with decoder held: synchronously draws FULL-DENSITY frame (mark[2] === 1)!
+  decoderGate.hold = true;
+  mountedCanvas = fakeCanvas("cardB");
+  player.promoteWarm([planePass2]);
+  player.present(4.0);
+  assert.equal(player.diag().tracks[0].lastDrawn, 120);
+  assert.equal(player.diag().tracks[0].level, "dense");
+  assert.equal(mountedCanvas.draws.length, 1);
+  assert.deepEqual(mountedCanvas.draws[0].mark, [0, 0, 1], "entry beat synchronously drew full-density (version 1) first frame");
+  decoderGate.hold = false;
+
+  // 3. Also verify HttpStreamSource.manifest auto-expires sparse cached manifests after MANIFEST_REFRESH_MS
+  const sparseFixture = buildStreamBytes(0, 14, { clipId: "s", key: "KS", stride: SEGMENT_FRAMES });
+  let ksFetches = 0;
+  globalThis.fetch = async () => {
+    ksFetches++;
+    return { ok: true, status: 200, json: async () => ({ ...sparseFixture.manifest, segments: { ...sparseFixture.manifest.segments } }) };
+  };
+  const http2 = new HttpStreamSource(async () => "http://prerender.test");
+  await http2.manifest("KS");
+  await http2.manifest("KS");
+  assert.equal(ksFetches, 1, "sparse manifest hits cache within MANIFEST_REFRESH_MS");
+  now += MANIFEST_REFRESH_MS + 10;
+  await http2.manifest("KS");
+  assert.equal(ksFetches, 2, "sparse manifest auto-expires after MANIFEST_REFRESH_MS");
+
+  player.stop();
+  assert.equal(frames.open, 0);
+});

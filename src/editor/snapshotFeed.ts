@@ -130,7 +130,7 @@ const WARM_CACHE_AHEAD_SEC = 25;
  * changed) can't convert frame numbers to segment numbers, so they are not collected here: treat
  * the card as having no stream.
  */
-interface StreamLayer { clipId: string; key: string; ranges: Array<[number, number]>; groupClipIds?: string[]; originFrame: number; members: string[]; plane?: "stage"; px?: number }
+interface StreamLayer { clipId: string; key: string; ranges: Array<[number, number]>; denseRanges?: Array<[number, number]>; groupClipIds?: string[]; originFrame: number; members: string[]; plane?: "stage"; px?: number }
 /**
  * The encoded aspect ratio of a stream (the budget multiplies it by the frame rate,
  * `render/streamBudget.mjs`; the side that partitions streams uses the same formula):
@@ -162,7 +162,9 @@ function streamLayers(project: Project): StreamLayer[] {
     const below = layer.streamKind === "below";
     // Stream depending on the layers below: in the short window where the lower layers have changed but the prerender process hasn't switched versions yet, the ready index still holds the old stream; don't attach one whose signature doesn't match
     if (below && belowStreamStale(project, clipId, layer.inputSig)) continue;
-    out.push({ clipId, key: layer.key, ranges: layer.ranges as Array<[number, number]>, groupClipIds: layer.groupClipIds, originFrame: layer.originFrame,
+    out.push({ clipId, key: layer.key, ranges: layer.ranges as Array<[number, number]>,
+      ...(Array.isArray(layer.denseRanges) ? { denseRanges: layer.denseRanges as Array<[number, number]> } : {}),
+      groupClipIds: layer.groupClipIds, originFrame: layer.originFrame,
       members: layer.groupClipIds?.length ? layer.groupClipIds : [clipId], ...(below ? { plane: "stage" as const } : {}),
       px: streamPixelsOf(project, clipId, below || (layer.groupClipIds?.length ?? 0) > 1) });
   }
@@ -725,6 +727,7 @@ export function warmStreamPlanesAt(head: Playhead, activePlanes?: readonly Strea
     clipIds: [...layer.members],
     key: layer.key,
     ranges: layer.ranges.map((r) => [r[0], r[1]] as [number, number]),
+    ...(layer.denseRanges ? { denseRanges: layer.denseRanges.map((r) => [r[0], r[1]] as [number, number]) } : {}),
     originFrame: layer.originFrame,
     ...(layer.plane === "stage" && layer.members.length === 1 ? { plane: "stage" as const } : {}),
     warm,
@@ -789,6 +792,43 @@ export function warmStreamPlanesAt(head: Playhead, activePlanes?: readonly Strea
     .map((l) => toRequest(l, "cache"));
 
   return [...warmDecode, ...warmCache];
+}
+
+/**
+ * Compact digest of `denseRanges` for active stream planes (used in `Preview.tsx` `planesKey` so
+ * Pass 1 sparse → Pass 2 full-density upgrades re-deliver `setStreamPlanes` even though `ranges`
+ * stayed unchanged). Does not mutate `streamPlanesAt` return values.
+ */
+export function activeStreamDenseDigest(project: Project, activePlanes: readonly StreamPlaneRequest[]): string {
+  if (!activePlanes.length) return "";
+  const byKey = new Map<string, Array<[number, number]> | undefined>();
+  for (const l of streamLayers(project)) byKey.set(l.key, l.denseRanges);
+  let out = "";
+  for (const p of activePlanes) {
+    if (!p.key || p.over) continue;
+    const dense = byKey.get(p.key);
+    if (dense !== undefined) out += `${p.key}:${JSON.stringify(dense)};`;
+  }
+  return out;
+}
+
+/**
+ * Attach `denseRanges` from the current `readyIndex` onto copies of planes before sending to
+ * `StageView.setStreamPlanes` in local/embed mode (`!ONLINE`), without changing `streamPlanesAt`'s
+ * pure return shape.
+ */
+export function attachDenseRanges(project: Project, planes: readonly StreamPlaneRequest[]): StreamPlaneRequest[] {
+  if (!planes.length) return [];
+  const byKey = new Map<string, Array<[number, number]>>();
+  for (const l of streamLayers(project)) {
+    if (l.denseRanges) byKey.set(l.key, l.denseRanges);
+  }
+  if (!byKey.size) return [...planes];
+  return planes.map((p) => {
+    if (p.over || p.denseRanges !== undefined || !p.key) return p;
+    const dense = byKey.get(p.key);
+    return dense ? { ...p, denseRanges: dense.map((r) => [r[0], r[1]] as [number, number]) } : p;
+  });
 }
 
 /**
