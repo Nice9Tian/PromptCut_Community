@@ -128,6 +128,8 @@ export interface StreamPlaneRequest {
   plane?: "stage";
   key?: string;
   ranges?: Array<[number, number]>;
+  /** Closed interval of ready full-density (`stride === 1`) segment numbers (local/embed mode: signals Pass 1 → Pass 2 upgrade so cached manifests and standby pre-decodes refresh immediately) */
+  denseRanges?: Array<[number, number]>;
   originFrame?: number;
   first?: true;
   over?: true;

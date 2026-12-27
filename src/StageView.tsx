@@ -2713,6 +2713,7 @@ export default function StageView() {
           clipIds: g.clipIds.map(String),
           ...(typeof g.key === "string" && g.key ? { key: g.key } : {}),
           ...(Array.isArray(g.ranges) ? { ranges: g.ranges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
+          ...(Array.isArray(g.denseRanges) ? { denseRanges: g.denseRanges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
           ...(Number.isInteger(g.originFrame) && (g.originFrame as number) >= 0 ? { originFrame: g.originFrame as number } : {}),
           ...(g.plane === "stage" ? { plane: "stage" as const } : {}),
           ...(g.first === true ? { first: true as const } : {}),
@@ -2722,6 +2723,7 @@ export default function StageView() {
           clipIds: g.clipIds.map(String),
           ...(typeof g.key === "string" && g.key ? { key: g.key } : {}),
           ...(Array.isArray(g.ranges) ? { ranges: g.ranges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
+          ...(Array.isArray(g.denseRanges) ? { denseRanges: g.denseRanges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) } : {}),
           ...(Number.isInteger(g.originFrame) && (g.originFrame as number) >= 0 ? { originFrame: g.originFrame as number } : {}),
           ...(g.plane === "stage" ? { plane: "stage" as const } : {}),
           warm: "cache" as const,
@@ -2789,12 +2791,17 @@ export default function StageView() {
          * still commits every time.
          */
         if (!ONLINE || groupsOf(ref.current.streamPlanes) !== before) commitPlanes();
-        // The manifest and bytes go only to the player, not into `ref.current.streamPlanes` (that copy goes into React's props)
+        // The manifest, bytes, `first`, and `denseRanges` go only to the player, not into `ref.current.streamPlanes` (that copy goes into React's props)
         player.setPlanes(ref.current.streamPlanes.map((p, i) => {
           const g = activeIncoming[i];
           const manifest = g.manifest && typeof g.manifest === "object" && g.manifest.bound && g.manifest.segments && g.manifest.inits ? g.manifest : null;
           // Lowest tier: the `first` the parent page carries (decode only the first frame of each segment) goes only to the player, and like the manifest and bytes does not go into React's props
-          const base = g.first === true ? { ...p, first: true as const } : p;
+          const denseRanges = Array.isArray(g.denseRanges) ? g.denseRanges.map((r) => [Number(r[0]), Number(r[1])] as [number, number]) : undefined;
+          const base = {
+            ...p,
+            ...(g.first === true ? { first: true as const } : {}),
+            ...(denseRanges ? { denseRanges } : {}),
+          };
           return manifest ? { ...base, manifest, ...(g.blocks && typeof g.blocks === "object" ? { blocks: g.blocks } : {}) } : base;
         }), fps, over, warmDecode, warmCache);
         // Cards waiting for the stream to draw its first frame, whose stream plane was removed: stop waiting (those the parent page still names are hidden on the spot, falling back to the snapshot / placeholder)

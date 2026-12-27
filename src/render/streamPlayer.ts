@@ -374,6 +374,13 @@ const HTTP_CACHE_MAX_ENTRIES = 128;
 const CACHE_WARM_MAX_SEGMENTS = 64;
 const CACHE_WARM_MAX_BYTES = 48 * 1024 * 1024;
 
+function manifestHasSparse(m: StreamManifest): boolean {
+  for (const seg of Object.values(m.segments ?? {})) {
+    if ((seg?.stride ?? 1) > 1) return true;
+  }
+  return false;
+}
+
 function abortError(): Error {
   return typeof DOMException !== "undefined" ? new DOMException("Aborted", "AbortError") : Object.assign(new Error("Aborted"), { name: "AbortError" });
 }
@@ -431,7 +438,14 @@ export class HttpStreamSource implements StreamSource {
   async manifest(key: string, signal?: AbortSignal): Promise<StreamManifest> {
     if (signal?.aborted) throw abortError();
     const cached = lruGet(this.manifestCache, key);
-    if (cached) return cached.manifest;
+    if (cached) {
+      // Sparse manifests upgrade in-place (Pass 1 → Pass 2): auto-expire after MANIFEST_REFRESH_MS
+      if (manifestHasSparse(cached.manifest) && realNow() - cached.at >= MANIFEST_REFRESH_MS) {
+        this.manifestCache.delete(key);
+      } else {
+        return cached.manifest;
+      }
+    }
     let work = this.manifestInflight.get(key);
     if (!work) {
       const gen = this.manifestGen.get(key) ?? 0;
@@ -1098,24 +1112,32 @@ class StreamTrack {
   }
 
   /**
-   * Ready interval changed for the same stream key (producer published a new segment): next `present`
-   * is allowed to query manifest once more (suspicion G). Cleared only when actually sent: retained
-   * if throttled back, retried on next tick.
+   * Ready interval changed for the same stream key (producer published a new segment or upgraded
+   * sparse → full density): next `present` / `warm` is allowed to query manifest once more
+   * (suspicion G). Cleared only when actually sent: retained if throttled back, retried on next tick.
    */
   private manifestDirty = false;
+  /** When true, bypass `MANIFEST_REFRESH_MS` throttle because server SSE explicitly announced a `ranges`/`denseRanges` change */
+  private manifestImmediate = false;
+
+  markManifestDirty(immediate = false): void {
+    this.manifestDirty = true;
+    if (immediate) this.manifestImmediate = true;
+  }
 
   /**
-   * Manifest: fetched if absent; with `force`, refetched if over 2s elapsed (segments can be
-   * replaced: sparse → full frame). Returns whether this request was actually initiated.
+   * Manifest: fetched if absent; with `force`, refetched if over 2s elapsed (or immediately when
+   * `immediate` is true because server SSE announced new/dense segments). Returns whether this
+   * request was actually initiated.
    */
-  private loadManifest(force = false): boolean {
+  private loadManifest(force = false, immediate = false): boolean {
     // Streams whose manifests are pushed by parent page: nowhere to query; wait for parent page to
     // bring a new one next time (`setPlane`)
     if (this.plane.manifest) return false;
     if (!this.key || this.manifestLoading) return false;
     const now = realNow();
     if (this.manifest && !force) return false;
-    if (this.manifest && now - this.manifestAt < MANIFEST_REFRESH_MS) return false;
+    if (this.manifest && !immediate && now - this.manifestAt < MANIFEST_REFRESH_MS) return false;
     this.manifestAt = now;
     if (force) this.bytes.invalidateManifest?.(this.key);
     this.manifestLoading = this.player.source.manifest(this.key)
@@ -1530,8 +1552,30 @@ class StreamTrack {
     this.loadManifest();
     if (!this.manifest) return;
     const meta = this.manifest.segments[String(seg)];
-    if (!meta) { this.loadManifest(true); return; }
+    const denseUpgraded = !!meta && (meta.stride ?? 1) > 1 && rangesHave(this.plane.denseRanges, seg);
+    if (!meta || this.manifestDirty || denseUpgraded) {
+      const immediate = this.manifestImmediate || denseUpgraded;
+      if (this.loadManifest(true, immediate)) {
+        this.manifestDirty = false;
+        this.manifestImmediate = false;
+        return;
+      }
+      if (!meta) return;
+    }
     if (!this.inits.has(meta.init)) this.loadInit(meta.init);
+    // Evict any cached segments whose file changed in the refreshed manifest (e.g. Pass 1 sparse → Pass 2 dense)
+    let curReplaced = false;
+    for (const [k, segData] of [...this.segments]) {
+      const segMeta = this.manifest.segments[String(k)];
+      if (segMeta && segData.file !== segMeta.file) {
+        this.segments.delete(k);
+        if (k === seg) curReplaced = true;
+      }
+    }
+    if (curReplaced) {
+      this.resetDecode();
+      this.nextFeed = null;
+    }
     if (this.firstOnly) {
       if (!this.frames.has(f)) this.feedFirst(seg, f);
       return;
@@ -1588,8 +1632,13 @@ class StreamTrack {
      * not mid-segment, to avoid splicing onto delta frames from a different encoding.
      */
     const sparse = (meta.stride ?? 1) > 1;
+    const denseUpgraded = sparse && rangesHave(this.plane.denseRanges, seg);
     if (this.manifestDirty || sparse) {
-      if (this.loadManifest(true)) this.manifestDirty = false;
+      const immediate = this.manifestImmediate || denseUpgraded;
+      if (this.loadManifest(true, immediate)) {
+        this.manifestDirty = false;
+        this.manifestImmediate = false;
+      }
     }
     // Jump backward (earlier than released frames) or jump forward too far (beyond fed segment):
     // decode again from the IDR of the segment containing the target. Also advance immediately when
@@ -1905,9 +1954,14 @@ class StreamTrack {
       this.discardBefore = 0;
       // Canvas image belongs to old stream (input changed, or frame numbers mismatched): do not keep
       this.blank();
-    } else if (JSON.stringify(plane.ranges ?? []) !== JSON.stringify(this.plane.ranges ?? [])) {
-      // Same key, ready range changed: producer published new segments, manifest may have changed too (question G)
+    } else if (
+      JSON.stringify(plane.ranges ?? []) !== JSON.stringify(this.plane.ranges ?? [])
+      || JSON.stringify(plane.denseRanges ?? []) !== JSON.stringify(this.plane.denseRanges ?? [])
+    ) {
+      // Same key, ready range or full-density range changed: producer published/upgraded segments (question G)
+      const denseChanged = JSON.stringify(plane.denseRanges ?? []) !== JSON.stringify(this.plane.denseRanges ?? []);
       this.manifestDirty = true;
+      if (denseChanged) this.manifestImmediate = true;
     }
     this.plane = plane;
     if (canvas !== this.canvas) {
@@ -2056,6 +2110,8 @@ export class StreamPlayer {
   /** Ready planes further along the timeline queued for low-priority HTTP cache warming (`warm: "cache"`) */
   private warmCachePlanes: StreamPlaneRequest[] = [];
   private tracks = new Map<string, StreamTrack>();
+  /** Last observed `ranges|denseRanges` signature per stream key, used to immediately invalidate cached manifests on Pass 1 → Pass 2 upgrades */
+  private keyRangeSig = new Map<string, string>();
   private cacheWarmed = new Set<string>();
   private cacheWarmSegments = 0;
   private cacheWarmBytes = 0;
@@ -2229,6 +2285,25 @@ export class StreamPlayer {
     this.warmCachePlanes = cacheList.map(stripBlocks);
     this.fps = Math.max(1, fps || 30);
     this.stopped = false;
+    // Detect `ranges` or `denseRanges` updates per stream key: immediately invalidate cached
+    // manifests and mark active/standby tracks dirty so Pass 1 → Pass 2 upgrades take effect right away
+    const liveKeys = new Set<string>();
+    for (const p of [...this.planes, ...this.warmDecodePlanes, ...this.warmCachePlanes]) {
+      if (p.manifest || !p.key) continue;
+      liveKeys.add(p.key);
+      const sig = `${JSON.stringify(p.ranges ?? [])}|${JSON.stringify(p.denseRanges ?? [])}`;
+      const prev = this.keyRangeSig.get(p.key);
+      if (prev !== undefined && prev !== sig) {
+        this.source.invalidateManifest?.(p.key);
+        for (const track of this.tracks.values()) {
+          if (track.key === p.key) track.markManifestDirty(true);
+        }
+      }
+      this.keyRangeSig.set(p.key, sig);
+    }
+    if (this.keyRangeSig.size > 256) {
+      for (const k of [...this.keyRangeSig.keys()]) if (!liveKeys.has(k)) this.keyRangeSig.delete(k);
+    }
     // Close unneeded streams immediately (decoders, held VideoFrames): when paused parent page sends
     // an empty table, next tick might not come
     const keep = new Set([...this.planes.map(planeId), ...this.warmDecodePlanes.map(planeId)]);
@@ -2416,6 +2491,26 @@ export class StreamPlayer {
           for (let s = from; s <= hi && segNums.length < CACHE_WARM_MAX_SEGMENTS * 2; s++) segNums.push(s);
           if (segNums.length >= CACHE_WARM_MAX_SEGMENTS * 2) break;
         }
+        // If any ready segment is missing from the cached manifest, or has upgraded to full density
+        // in `denseRanges` while the cached manifest still shows `stride > 1`, invalidate and re-fetch once
+        const manifestStale = segNums.some((s) => {
+          const meta = manifest.segments?.[String(s)];
+          if (!meta) return true;
+          return (meta.stride ?? 1) > 1 && rangesHave(plane.denseRanges, s);
+        });
+        if (manifestStale) {
+          if (this.foregroundBusy()) {
+            this.scheduleCacheWarm(150);
+            return;
+          }
+          http.invalidateManifest(plane.key);
+          try {
+            manifest = await http.manifest(plane.key, signal);
+          } catch {
+            continue;
+          }
+          if (this.stopped || this.proxy || signal.aborted) return;
+        }
         for (const s of segNums) {
           if (this.stopped || this.proxy || signal.aborted) return;
           if (this.cacheWarmSegments >= CACHE_WARM_MAX_SEGMENTS || this.cacheWarmBytes >= CACHE_WARM_MAX_BYTES) return;
@@ -2505,6 +2600,7 @@ export class StreamPlayer {
     this.planes = [];
     this.warmDecodePlanes = [];
     this.warmCachePlanes = [];
+    this.keyRangeSig.clear();
     this.disposeAll();
     for (const o of this.over.values()) o.disposed = true;
     this.over = new Map();
